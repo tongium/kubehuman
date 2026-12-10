@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui::{AsyncApp, WindowHandle};
+use gpui::{AppContext, AsyncApp, WindowHandle};
 use kh_core::{Kind, ResourceRef};
 
 use kh_core::browse::ResType;
@@ -25,6 +25,98 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
         Ok(())
     };
     shot("1-secrets", cx)?;
+
+    // Keyboard K1–K5, through real keystrokes so the keymap and focus are exercised.
+    let press = |keys: &'static str, cx: &mut AsyncApp| -> anyhow::Result<()> {
+        for k in keys.split(' ') {
+            let ks = gpui::Keystroke::parse(k).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.dispatch_keystroke(ks, cx);
+            })?;
+        }
+        Ok(())
+    };
+    let pane = |cx: &mut AsyncApp| handle.update(cx, |v, w, cx| v.pane(w, cx));
+    press("down down", cx)?;
+    wait(300).await;
+    handle.update(cx, |v, _, _| {
+        let open = v.store_open.as_ref().map(|o| o.resource.name.clone());
+        anyhow::ensure!(
+            open.as_deref() == Some("stripe-api"),
+            "↓↓ opens the 2nd secret, got {open:?}"
+        );
+        Ok(())
+    })??;
+    shot("k1-list-arrows", cx)?;
+    press("tab", cx)?;
+    wait(200).await;
+    anyhow::ensure!(
+        pane(cx)? == crate::nav::Pane::Detail,
+        "Tab moves to the detail"
+    );
+    shot("k2-detail-focus", cx)?;
+    press("shift-tab shift-tab up", cx)?;
+    wait(400).await;
+    handle.update(cx, |v, w, cx| {
+        anyhow::ensure!(
+            v.pane(w, cx) == crate::nav::Pane::Sidebar,
+            "⇧⇥⇧⇥ reaches the sidebar"
+        );
+        anyhow::ensure!(
+            v.page == Page::ConfigMaps,
+            "↑ in the sidebar shows ConfigMaps"
+        );
+        Ok(())
+    })??;
+    shot("k3-sidebar", cx)?;
+    press("cmd-1", cx)?;
+    wait(1200).await;
+    press("down tab right", cx)?;
+    wait(400).await;
+    handle.update(cx, |v, _, _| {
+        anyhow::ensure!(
+            v.page == Page::Nodes && v.browse_open.is_some(),
+            "⌘1 then ↓ opens a Node"
+        );
+        anyhow::ensure!(
+            v.detail_tab == DetailTab::Yaml,
+            "→ in the detail shows YAML"
+        );
+        Ok(())
+    })??;
+    shot("k4-detail-tabs", cx)?;
+    press("left escape escape", cx)?;
+    wait(300).await;
+    handle.update(cx, |v, w, cx| {
+        anyhow::ensure!(
+            v.pane(w, cx) == crate::nav::Pane::List,
+            "⎋ in the detail goes to the list"
+        );
+        anyhow::ensure!(
+            v.browse_open.is_none(),
+            "⎋ in an empty filter closes the detail"
+        );
+        Ok(())
+    })??;
+    press("cmd-/", cx)?;
+    wait(300).await;
+    shot("k5-shortcuts", cx)?;
+    press("escape cmd-i", cx)?;
+    wait(1000).await;
+    handle.update(cx, |v, _, _| {
+        anyhow::ensure!(
+            v.popover == Some(Popover::ClusterInfo),
+            "⌘I opens Cluster info"
+        );
+        Ok(())
+    })??;
+    shot("k6-cluster-info", cx)?;
+    press("escape cmd-7", cx)?;
+    wait(300).await;
+    handle.update(cx, |v, _, cx| {
+        v.store_open = None;
+        cx.notify();
+    })?;
 
     // Browse spec: each page, expanded children, Summary and YAML.
     let open = |page: Page, res: ResType, key: &'static str, expand: Option<&'static str>| {

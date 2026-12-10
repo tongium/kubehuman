@@ -884,17 +884,7 @@ impl KubeHuman {
         let q = self.list_filter.read(cx).text().trim().to_string();
         let state = self.state().map(|s| &s.custom_types);
         let (types, source): (Vec<ResType>, Option<TypesSource>) = match state {
-            Some(CustomTypes::Loaded(v, src)) => (
-                v.iter()
-                    .filter(|r| {
-                        q.is_empty()
-                            || find_ci(&r.kind, &q).is_some()
-                            || find_ci(&r.group, &q).is_some()
-                    })
-                    .cloned()
-                    .collect(),
-                Some(*src),
-            ),
+            Some(CustomTypes::Loaded(_, src)) => (self.custom_type_rows(cx), Some(*src)),
             _ => (Vec::new(), None),
         };
         let count = types.len();
@@ -928,6 +918,7 @@ impl KubeHuman {
                         );
                     }
                     let target = r.clone();
+                    let cursor = self.type_cursor == Some(i);
                     children.push(
                         div()
                             .id(("crd-type", i))
@@ -937,6 +928,7 @@ impl KubeHuman {
                             .px(px(14.))
                             .py(px(7.))
                             .cursor_pointer()
+                            .when(cursor, |d| d.bg(t.selected))
                             .hover(|s| s.bg(t.hover))
                             .child(
                                 div()
@@ -966,6 +958,7 @@ impl KubeHuman {
                     .flex_col()
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.types_scroll)
                     .children(children)
                     .into_any_element()
             }

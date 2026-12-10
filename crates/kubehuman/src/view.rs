@@ -10,11 +10,24 @@ use kh_core::{Kind, Namespaces};
 
 use crate::app::{
     CopySelection, Dismiss, KubeHuman, OpenContextPicker, OpenNamespacePicker, OpenSettings, Page,
-    Popover, Refresh, ShowSearch, ShowSecrets,
+    Popover, Refresh, ShowSearch,
 };
+use crate::keys::{
+    FocusNext, FocusPrev, NavDown, NavEnter, NavLeft, NavRight, NavUp, PAGES, ShowClusterInfo,
+    ShowShortcuts,
+};
+use crate::nav::{NavKey, Pane};
 use crate::settings::Column;
 use crate::theme::Theme;
 use crate::ui::{self, ButtonKind};
+
+/// A Go menu page action: show the page and focus its list.
+fn go<A: gpui::Action>(
+    page: Page,
+    cx: &mut Context<KubeHuman>,
+) -> impl Fn(&A, &mut Window, &mut gpui::App) + 'static {
+    cx.listener(move |this, _: &A, w, cx| this.show_page(page, w, cx))
+}
 
 pub const TOPBAR_H: f32 = 44.;
 const BOTTOMBAR_H: f32 = 22.;
@@ -22,8 +35,8 @@ const TRAFFIC_LIGHTS_W: f32 = 80.;
 const CONTEXT_PILL_W: f32 = 200.;
 const NAMESPACE_PILL_W: f32 = 200.;
 const PILL_GAP: f32 = 8.;
-/// The top bar's search field grows up to this width.
-const SEARCH_MAX_W: f32 = 640.;
+/// The top bar's search field, right-aligned; it shrinks with the window (keyboard spec Design).
+const SEARCH_W: f32 = 480.;
 
 impl Render for KubeHuman {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -77,25 +90,58 @@ impl Render for KubeHuman {
             .on_action(cx.listener(|this, _: &OpenNamespacePicker, w, cx| {
                 this.open_popover(Popover::Namespace, w, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &ShowSecrets, w, cx| this.show_page(Page::Secrets, w, cx)),
-            )
+            // Keyboard K4: Go menu pages (⌘1–⌘9).
+            .on_action(go::<crate::keys::GoNodes>(Page::Nodes, cx))
+            .on_action(go::<crate::keys::GoTopPods>(Page::TopPods, cx))
+            .on_action(go::<crate::keys::GoDeployments>(Page::Deployments, cx))
+            .on_action(go::<crate::keys::GoStatefulSets>(Page::StatefulSets, cx))
+            .on_action(go::<crate::keys::GoCronJobs>(Page::CronJobs, cx))
+            .on_action(go::<crate::keys::GoConfigMaps>(Page::ConfigMaps, cx))
+            .on_action(go::<crate::keys::GoSecrets>(Page::Secrets, cx))
+            .on_action(go::<crate::keys::GoServices>(Page::Services, cx))
+            .on_action(go::<crate::keys::GoCustomResources>(
+                Page::CustomResources,
+                cx,
+            ))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, w, cx| {
+                this.open_popover(Popover::Shortcuts, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowClusterInfo, w, cx| {
+                this.open_popover(Popover::ClusterInfo, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusNext, w, cx| this.cycle_pane(1, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusPrev, w, cx| this.cycle_pane(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &NavUp, w, cx| this.nav_key(NavKey::Up, w, cx)))
+            .on_action(cx.listener(|this, _: &NavDown, w, cx| this.nav_key(NavKey::Down, w, cx)))
+            .on_action(cx.listener(|this, _: &NavLeft, w, cx| this.nav_key(NavKey::Left, w, cx)))
+            .on_action(cx.listener(|this, _: &NavRight, w, cx| this.nav_key(NavKey::Right, w, cx)))
+            .on_action(cx.listener(|this, _: &NavEnter, w, cx| this.nav_key(NavKey::Enter, w, cx)))
             .on_action(cx.listener(|this, _: &ShowSearch, w, cx| this.focus_search(w, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, w, cx| {
                 this.open_popover(Popover::Settings, w, cx)
             }))
-            .on_action(cx.listener(|this, _: &Dismiss, w, cx| this.close_popover(w, cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, w, cx| {
+                if this.popover.is_some() {
+                    this.close_popover(w, cx)
+                } else {
+                    this.escape_pane(w, cx)
+                }
+            }))
             .child(self.render_topbar(&t, cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h(px(0.))
+                    .relative()
                     .child(self.render_sidebar(&t, cx))
                     .child(self.splitter(Column::Sidebar, &t, cx))
-                    .child(self.render_main(&t, cx)),
+                    .child(self.render_main(&t, cx))
+                    .when(self.popover.is_none(), |d| {
+                        d.child(self.focus_marker(&t, window, cx))
+                    }),
             )
-            .child(self.render_bottombar(&t))
+            .child(self.render_bottombar(&t, cx))
             .when_some(self.popover, |d, p| d.child(self.render_popover(p, &t, cx)))
             .when_some(self.toast.as_ref(), |d, toast| {
                 d.child(
@@ -213,8 +259,8 @@ impl KubeHuman {
                     cx.listener(|this, _, w, cx| this.open_popover(Popover::Namespace, w, cx)),
                 ),
             )
-            .child(self.render_search_field(t, cx))
             .child(div().flex_1().min_w(px(PILL_GAP)))
+            .child(self.render_search_field(t, cx))
             .child(
                 ui::icon_button(t, "settings", ui::Icon::Settings, "Settings (⌘,)").on_click(
                     cx.listener(|this, _, w, cx| this.open_popover(Popover::Settings, w, cx)),
@@ -230,9 +276,9 @@ impl KubeHuman {
         div()
             .id("nav-search")
             .flex()
-            .flex_1()
+            .flex_shrink(1.)
+            .flex_basis(px(SEARCH_W))
             .min_w(px(160.))
-            .max_w(px(SEARCH_MAX_W))
             .items_center()
             .gap(px(6.))
             .h(px(28.))
@@ -291,6 +337,31 @@ impl KubeHuman {
             })
             .tooltip(ui::tip("Search ConfigMaps, Secrets, env vars and IPs"))
             .into_any_element()
+    }
+
+    /// K1: an accent line on the top edge of the focused pane.
+    fn focus_marker(&self, t: &Theme, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let cols = &self.settings.columns;
+        let list = match self.page {
+            Page::TopPods => cols.list.max(420.),
+            Page::Search => cols.results,
+            _ => cols.list,
+        };
+        let (left, width) = match self.pane(window, cx) {
+            Pane::Sidebar => (0., Some(cols.sidebar)),
+            Pane::List => (cols.sidebar, Some(list)),
+            Pane::Detail => (cols.sidebar + list, None),
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left(px(left))
+            .h(px(2.))
+            .bg(t.accent)
+            .map(|d| match width {
+                Some(w) => d.w(px(w)),
+                None => d.right_0(),
+            })
     }
 
     /// The Refresh icon spins while loading and ignores clicks until done.
@@ -380,7 +451,7 @@ impl KubeHuman {
     }
 
     /// A slim status bar: the full context and cluster names, load state, last update.
-    fn render_bottombar(&self, t: &Theme) -> impl IntoElement {
+    fn render_bottombar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let (dot, status, status_color) = self.status_line(t);
         let info = self.context.as_ref().and_then(|name| {
             self.configs
@@ -410,9 +481,16 @@ impl KubeHuman {
                     .overflow_hidden()
                     .child(
                         div()
+                            .id("bottom-context")
                             .flex_none()
                             .text_color(t.text)
-                            .child(self.context.clone().unwrap_or_else(|| "No context".into())),
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(t.accent))
+                            .tooltip(ui::tip("Cluster info (⌘I)"))
+                            .child(self.context.clone().unwrap_or_else(|| "No context".into()))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.open_popover(Popover::ClusterInfo, w, cx)
+                            })),
                     )
                     .when_some(
                         info.filter(|i| !i.cluster.is_empty() && i.cluster != i.name),
@@ -526,6 +604,28 @@ impl KubeHuman {
             }
         }
 
+        // Keyboard K4: the sidebar follows the Go menu's page table.
+        let mut nav_items: Vec<AnyElement> = Vec::new();
+        let mut section = 0;
+        for p in &PAGES {
+            if p.section != section {
+                section = p.section;
+                nav_items.push(rule().into_any_element());
+                if section == 4 {
+                    nav_items.push(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .pt(px(4.))
+                            .pb(px(4.))
+                            .child(ui::label(t, "OTHERS"))
+                            .into_any_element(),
+                    );
+                }
+            }
+            nav_items.push(item(p.id, p.icon, p.label, p.page).into_any_element());
+        }
+
         div()
             .flex()
             .flex_col()
@@ -547,62 +647,7 @@ impl KubeHuman {
                     .pt(px(10.))
                     .pb(px(10.))
                     .gap(px(1.))
-                    .child(item("nav-nodes", ui::Icon::Server, "Nodes", Page::Nodes))
-                    .child(item(
-                        "nav-top-pods",
-                        ui::Icon::Gauge,
-                        "Top pods",
-                        Page::TopPods,
-                    ))
-                    .child(rule())
-                    .child(item(
-                        "nav-deploy",
-                        ui::Icon::Layers,
-                        "Deployments",
-                        Page::Deployments,
-                    ))
-                    .child(item(
-                        "nav-sts",
-                        ui::Icon::Database,
-                        "StatefulSets",
-                        Page::StatefulSets,
-                    ))
-                    .child(item(
-                        "nav-cron",
-                        ui::Icon::Clock,
-                        "CronJobs",
-                        Page::CronJobs,
-                    ))
-                    .child(rule())
-                    .child(item(
-                        "nav-cm",
-                        ui::Icon::File,
-                        "ConfigMaps",
-                        Page::ConfigMaps,
-                    ))
-                    .child(item("nav-secrets", ui::Icon::Key, "Secrets", Page::Secrets))
-                    .child(rule())
-                    .child(item(
-                        "nav-svc",
-                        ui::Icon::Network,
-                        "Services",
-                        Page::Services,
-                    ))
-                    .child(rule())
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(8.))
-                            .pt(px(4.))
-                            .pb(px(4.))
-                            .child(ui::label(t, "OTHERS")),
-                    )
-                    .child(item(
-                        "nav-crd",
-                        ui::Icon::Puzzle,
-                        "Custom resources",
-                        Page::CustomResources,
-                    )),
+                    .children(nav_items),
             )
             .when(!footer.is_empty(), |d| {
                 d.child(
@@ -671,7 +716,9 @@ impl KubeHuman {
                 TRAFFIC_LIGHTS_W + CONTEXT_PILL_W + PILL_GAP,
                 self.render_namespace_list(t, cx).into_any_element(),
             ),
-            Popover::Settings => return self.render_settings(t, cx).into_any_element(),
+            Popover::Settings => return self.render_settings(t, cx),
+            Popover::Shortcuts => return self.render_shortcuts(t, cx),
+            Popover::ClusterInfo => return self.render_cluster_info(t, cx),
         };
         div()
             .absolute()
@@ -729,7 +776,7 @@ impl KubeHuman {
     }
 
     /// Settings sheet (⌘,): options that rarely change. Esc or a click outside closes it.
-    fn render_settings(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let current = self.settings.refresh_secs;
         let clear = self.settings.clear_clipboard;
         let columns_default = self.settings.columns == crate::settings::Columns::default();
@@ -790,7 +837,64 @@ impl KubeHuman {
             })
             .child("Reset");
         let section = |name: &'static str| div().pt(px(14.)).child(ui::label(t, name));
+        let body = div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(18.))
+                    .pb(px(6.))
+                    .child(section("DATA"))
+                    .child(
+                        row("Auto-refresh", "Re-fetch the snapshot in the background.")
+                            .child(segmented),
+                    )
+                    .child(ui::divider(t))
+                    .child(section("CLIPBOARD"))
+                    .child(
+                        row(
+                            "Clear copied secrets after 30s",
+                            "Only if nothing else was copied since.",
+                        )
+                        .child(
+                            div()
+                                .id("clear-clipboard")
+                                .cursor_pointer()
+                                .child(ui::checkbox(t, clear))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.toggle_clear_clipboard(cx)),
+                                ),
+                        ),
+                    )
+                    .child(ui::divider(t))
+                    .child(section("LAYOUT"))
+                    .child(row("Column widths", "Drag column edges to resize.").child(reset)),
+            )
+            .child(
+                div()
+                    .px(px(18.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .text_size(px(11.))
+                    .text_color(t.faint)
+                    .child(format!("kubehuman {}", crate::about::VERSION)),
+            );
+        self.sheet(t, "settings", "Settings", 460., body.into_any_element(), cx)
+    }
 
+    /// A centred modal sheet with a title and a close button. Esc or a click outside closes it.
+    pub(crate) fn sheet(
+        &self,
+        t: &Theme,
+        id: &'static str,
+        title: &'static str,
+        width: f32,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .absolute()
             .inset_0()
@@ -799,7 +903,7 @@ impl KubeHuman {
             .justify_center()
             .child(
                 div()
-                    .id("settings-backdrop")
+                    .id("sheet-backdrop")
                     .absolute()
                     .inset_0()
                     .occlude()
@@ -811,9 +915,10 @@ impl KubeHuman {
             )
             .child(
                 div()
-                    .id("settings")
+                    .id(id)
                     .occlude()
-                    .w(px(460.))
+                    .w(px(width))
+                    .max_h(px(620.))
                     .flex()
                     .flex_col()
                     .bg(t.raised)
@@ -825,6 +930,7 @@ impl KubeHuman {
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .h(px(44.))
                             .pl(px(18.))
@@ -835,63 +941,18 @@ impl KubeHuman {
                                 div()
                                     .flex_1()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Settings"),
+                                    .child(title),
                             )
                             .child(
-                                ui::icon_button(
-                                    t,
-                                    "settings-close",
-                                    ui::Icon::Close,
-                                    "Close (Esc)",
-                                )
-                                .on_click(cx.listener(|this, _, w, cx| this.close_popover(w, cx))),
+                                ui::icon_button(t, "sheet-close", ui::Icon::Close, "Close (Esc)")
+                                    .on_click(
+                                        cx.listener(|this, _, w, cx| this.close_popover(w, cx)),
+                                    ),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .px(px(18.))
-                            .pb(px(6.))
-                            .child(section("DATA"))
-                            .child(
-                                row("Auto-refresh", "Re-fetch the snapshot in the background.")
-                                    .child(segmented),
-                            )
-                            .child(ui::divider(t))
-                            .child(section("CLIPBOARD"))
-                            .child(
-                                row(
-                                    "Clear copied secrets after 30s",
-                                    "Only if nothing else was copied since.",
-                                )
-                                .child(
-                                    div()
-                                        .id("clear-clipboard")
-                                        .cursor_pointer()
-                                        .child(ui::checkbox(t, clear))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_clear_clipboard(cx)
-                                        })),
-                                ),
-                            )
-                            .child(ui::divider(t))
-                            .child(section("LAYOUT"))
-                            .child(
-                                row("Column widths", "Drag column edges to resize.").child(reset),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px(px(18.))
-                            .py(px(10.))
-                            .border_t_1()
-                            .border_color(t.border)
-                            .text_size(px(11.))
-                            .text_color(t.faint)
-                            .child(format!("kubehuman {}", crate::about::VERSION)),
-                    ),
+                    .child(body),
             )
+            .into_any_element()
     }
 
     fn render_context_list(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

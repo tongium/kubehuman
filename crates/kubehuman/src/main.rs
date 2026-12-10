@@ -5,8 +5,11 @@ mod app;
 mod assets;
 mod browse;
 mod clipboard;
+mod info;
 mod input;
+mod keys;
 mod logs;
+mod nav;
 mod pages;
 mod settings;
 #[cfg(feature = "screenshot")]
@@ -51,7 +54,7 @@ fn main() {
         .run(move |cx: &mut App| {
             about::set_app_icon();
             input::bind_keys(cx);
-            app::bind_keys(cx);
+            keys::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1240.), px(780.)), cx);
             let backend = backend.clone();
             let opening = cx.open_window(

@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review.
 - search config;
 - filter by namespace.
 
-Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md).
+Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md).
 
 ## Requirements
 
@@ -87,7 +87,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod lo
 - **Persistence:** only a settings file (`~/Library/Application Support/kubehuman/settings.json`), holding the namespace filter per context, the auto-clear toggle and the auto-refresh interval. It never holds values. `tracing` logs never include values.
 - **Errors (R4):** exec-plugin failures show only the command name, exit status and stderr, never stdout (it carries the token).
 - **UI:** top bar (context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, search field, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch.
-- **Settings (⌘, or the toolbar icon):** a sheet for options that rarely change: auto-refresh interval, clipboard auto-clear, reset column widths. Esc or a click outside closes it. Frequent controls (context, namespaces, search filters, Secret values) stay in place. Light and dark follow the system. Keys: ⌘K context, ⇧⌘N namespaces, ⌘1 Secrets, ⌘2/⌘F search field, ⌘R refresh, ⌘, settings.
+- **Settings (⌘, or the toolbar icon):** a sheet for options that rarely change: auto-refresh interval, clipboard auto-clear, reset column widths. Esc or a click outside closes it. Frequent controls (context, namespaces, search filters, Secret values) stay in place. Light and dark follow the system. Keys and menus: see [keyboard](./keyboard/spec.md).
 
 ## How each constraint is met
 | Constraint | How |

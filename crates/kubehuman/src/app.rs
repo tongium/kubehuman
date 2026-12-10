@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, KeyBinding, Menu, MenuItem,
-    ScrollHandle, Subscription, SystemMenuType, Task, UniformListScrollHandle, Window, actions,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandle, Subscription, Task,
+    UniformListScrollHandle, Window, actions,
 };
 use kh_core::browse::ResType;
 use kh_core::text::now_unix;
@@ -31,7 +31,6 @@ actions!(
         Refresh,
         OpenContextPicker,
         OpenNamespacePicker,
-        ShowSecrets,
         ShowSearch,
         CopySelection,
         About,
@@ -40,36 +39,6 @@ actions!(
         Quit
     ]
 );
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-r", Refresh, None),
-        KeyBinding::new("cmd-k", OpenContextPicker, None),
-        KeyBinding::new("cmd-shift-n", OpenNamespacePicker, None),
-        KeyBinding::new("cmd-1", ShowSecrets, None),
-        KeyBinding::new("cmd-2", ShowSearch, None),
-        KeyBinding::new("cmd-f", ShowSearch, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("escape", Dismiss, Some("KubeHuman")),
-        KeyBinding::new("cmd-c", CopySelection, Some("KubeHuman")),
-    ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_action(|_: &About, cx| crate::about::show(cx));
-    cx.set_menus([Menu {
-        name: "kubehuman".into(),
-        items: vec![
-            MenuItem::action("About kubehuman", About),
-            MenuItem::separator(),
-            MenuItem::action("Settings…", OpenSettings),
-            MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action("Quit kubehuman", Quit),
-        ],
-        disabled: false,
-    }]);
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -92,6 +61,17 @@ pub enum Popover {
     Namespace,
     /// Rarely changed options: auto-refresh, clipboard, layout.
     Settings,
+    /// Keyboard spec K5.
+    Shortcuts,
+    /// Cluster-info spec C1.
+    ClusterInfo,
+}
+
+impl Popover {
+    /// Sheets have no text field: Esc reaches the Dismiss binding on the root.
+    pub fn is_sheet(self) -> bool {
+        matches!(self, Self::Settings | Self::Shortcuts | Self::ClusterInfo)
+    }
 }
 
 /// The resource shown in a detail pane, and which keys are revealed (R6).
@@ -209,6 +189,13 @@ pub struct KubeHuman {
 
     pub(crate) detail_scroll: ScrollHandle,
     pub(crate) selection: Option<TextSelection>,
+    /// Keyboard K1: the pane when the root view has focus (sidebar or detail).
+    pub(crate) pane: crate::nav::Pane,
+    /// Keyboard K2: the highlighted type while picking a custom resource type.
+    pub(crate) type_cursor: Option<usize>,
+    pub(crate) types_scroll: ScrollHandle,
+    pub(crate) results_scroll: ScrollHandle,
+    pub(crate) server_version: Option<crate::info::VersionState>,
 
     pub(crate) popover: Option<Popover>,
     /// A column edge being dragged: which, pointer x and width at the start.
@@ -232,11 +219,19 @@ impl KubeHuman {
         let log_filter = cx.new(|cx| TextInput::new("Filter lines", cx));
 
         let subs = vec![
-            cx.subscribe(&list_filter, |this, _, ev: &InputEvent, cx| {
-                if *ev == InputEvent::Changed {
-                    this.list_scroll
-                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
-                    cx.notify();
+            cx.subscribe_in(&list_filter, window, |this, _, ev: &InputEvent, w, cx| {
+                match ev {
+                    InputEvent::Changed => {
+                        this.type_cursor = None;
+                        this.list_scroll
+                            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+                        cx.notify();
+                    }
+                    // Keyboard K2: the list's keys arrive through its filter field.
+                    InputEvent::Up => this.move_selection(-1, cx),
+                    InputEvent::Down => this.move_selection(1, cx),
+                    InputEvent::Confirm => this.list_enter(w, cx),
+                    InputEvent::Cancel => this.list_escape(cx),
                 }
             }),
             cx.subscribe_in(&search_input, window, Self::on_search_event),
@@ -305,6 +300,11 @@ impl KubeHuman {
             usage_sort: Default::default(),
             detail_scroll: ScrollHandle::new(),
             selection: None,
+            pane: crate::nav::Pane::List,
+            type_cursor: None,
+            types_scroll: ScrollHandle::new(),
+            results_scroll: ScrollHandle::new(),
+            server_version: None,
             popover: None,
             resizing: None,
             picker_input,
@@ -400,7 +400,7 @@ impl KubeHuman {
             self.run_search(cx);
             self.ensure_visible(cx);
         }
-        window.focus(&self.focus, cx);
+        self.focus_pane(crate::nav::Pane::List, window, cx);
         cx.notify();
     }
 
@@ -611,7 +611,10 @@ impl KubeHuman {
         }
         self.popover = Some(p);
         self.picker_index = 0;
-        if p == Popover::Settings {
+        if p == Popover::ClusterInfo {
+            self.load_server_version(cx);
+        }
+        if p.is_sheet() {
             // Esc reaches the Dismiss binding, not a focused text field.
             window.focus(&self.focus, cx);
             cx.notify();
@@ -624,7 +627,7 @@ impl KubeHuman {
                 Some(Namespaces::Forbidden) => "Type a namespace and press Enter",
                 _ => "Filter namespaces…",
             },
-            Popover::Settings => "",
+            _ => "",
         };
         self.picker_input.update(cx, |i, cx| {
             i.set_placeholder(placeholder);
@@ -649,7 +652,7 @@ impl KubeHuman {
                 self.refresh(cx);
             }
         }
-        window.focus(&self.focus, cx);
+        self.focus_pane(crate::nav::Pane::List, window, cx);
         cx.notify();
     }
 
@@ -700,7 +703,7 @@ impl KubeHuman {
         let count = match p {
             Popover::Context => self.context_matches(cx).len(),
             Popover::Namespace => self.namespace_matches(cx).len(),
-            Popover::Settings => return,
+            _ => return,
         };
         match ev {
             InputEvent::Changed => self.picker_index = 0,
@@ -729,7 +732,7 @@ impl KubeHuman {
                         self.picker_input.update(cx, |i, cx| i.set_text("", cx));
                     }
                 }
-                Popover::Settings => {}
+                _ => {}
             },
         }
         cx.notify();
@@ -935,7 +938,9 @@ impl KubeHuman {
                 self.run_search(cx);
             }
             InputEvent::Cancel => self.clear_search(window, cx),
-            _ => {}
+            InputEvent::Up => self.move_selection(-1, cx),
+            InputEvent::Down => self.move_selection(1, cx),
+            InputEvent::Confirm => self.search_enter(window, cx),
         }
     }
 

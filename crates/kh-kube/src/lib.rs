@@ -3,6 +3,7 @@
 pub mod browse;
 mod convert;
 mod error;
+pub mod info;
 pub mod logs;
 pub mod shell;
 

@@ -60,12 +60,21 @@ To update: `git pull`, then build and install again.
 
 | Shortcut | Action |
 |---|---|
+| ⌘1 – ⌘9 | Pages, in sidebar order (Nodes … Custom resources) |
+| ⌘F | Search config or IPs |
 | ⌘K | Switch context |
 | ⇧⌘N | Choose namespaces |
-| ⌘1 | Secrets |
-| ⌘F | Search config or IPs |
 | ⌘R | Refresh |
+| ⌘I | Cluster info: API server and Kubernetes version |
 | ⌘, | Settings |
+| ⌘/ | All shortcuts (also Help → Keyboard Shortcuts) |
+| Tab, ⇧Tab | Move between sidebar, list and detail |
+| ↑ ↓ | Previous or next row (or page, in the sidebar) |
+| ← → | Previous or next tab, in the detail |
+| Return | Expand a row, or go to the detail |
+| Esc | Clear the filter, close the detail, or go back |
+
+The **Go** menu lists every page and command. **Help** has the macOS menu search.
 
 - Cloud logins (EKS, GKE, AKS, OIDC) work if their plugin (`aws`, `gke-gcloud-auth-plugin`, `kubelogin`…) is on your shell's `PATH`.
 - Data is a snapshot. Press ⌘R to refresh, or turn on auto-refresh in Settings.

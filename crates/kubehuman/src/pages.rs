@@ -345,7 +345,7 @@ impl KubeHuman {
             centered_note(
                 t,
                 "Find where a value is set and who uses it",
-                "Type in the sidebar search field (⌘F). It searches ConfigMaps, Secret keys, env vars \
+                "Type in the search field (⌘F). It searches ConfigMaps, Secret keys, env vars \
                  and the IPs of Pods, Services and Nodes. Try a hostname, a key like DB_PASSWORD, \
                  or an IP like 10.42.3.17.",
             )
@@ -366,6 +366,7 @@ impl KubeHuman {
                 .flex_col()
                 .flex_1()
                 .overflow_y_scroll()
+                .track_scroll(&self.results_scroll)
                 .children(self.render_ip_hits(t, &results.ip_hits, cx))
                 .children(results.groups.iter().enumerate().map(|(gi, g)| {
                     let active = selected.as_ref() == Some(&g.resource);
@@ -1295,7 +1296,7 @@ fn short_type(t: &str) -> &str {
 }
 
 /// IP hits grouped by object, in order. Hits of one object are next to each other.
-fn ip_entries(hits: &[kh_core::IpHit]) -> Vec<&[kh_core::IpHit]> {
+pub(crate) fn ip_entries(hits: &[kh_core::IpHit]) -> Vec<&[kh_core::IpHit]> {
     hits.chunk_by(|a, b| std::sync::Arc::ptr_eq(&a.entry, &b.entry))
         .collect()
 }
