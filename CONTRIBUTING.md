@@ -9,7 +9,7 @@ Start with [AGENTS.md](./AGENTS.md) (workflow and hard rules), [intent](intent/i
 | Check | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
 | App bundle | `scripts/bundle-macos.sh target/release/kubehuman <out-dir>` |
 
-Requirements: see [Install from source](./README.md#install-from-source).
+Requirements: see [Install from source](./README.md#from-source).
 
 ## Crates
 | Crate | Role |
