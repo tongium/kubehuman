@@ -72,7 +72,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod lo
   - At startup the app reads `PATH` from the user's login shell, so cloud login plugins can be found when the app is opened from Finder.
 - **Fetching:**
   - Only `list` and `get`, paginated, with up to 8 requests at once.
-  - Kinds: Namespaces (also the connection check), Secrets, ConfigMaps, Deployments, StatefulSets, DaemonSets, CronJobs, and Jobs not owned by a CronJob. Pods are skipped (large, and covered by their owners).
+  - Kinds: Namespaces (also the connection check), Secrets, ConfigMaps, Deployments, StatefulSets, DaemonSets, CronJobs, and Jobs not owned by a CronJob. Pods, Services and Nodes are kept only as slim IP records ([find by IP](./ip-search/spec.md)); full Pods are too large and are covered by their owners.
   - Workload usage comes from `env[].valueFrom`, `envFrom` and `configMap`/`secret`/`projected` volumes, matched within the same namespace.
   - A 403 on a cluster-wide list falls back to listing per namespace.
   - Secret values are wrapped in `secrecy` types as soon as they arrive.

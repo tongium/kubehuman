@@ -136,6 +136,8 @@ impl KubeHuman {
     pub(crate) fn visible_types(&self) -> Vec<ResType> {
         let primary = match self.page {
             Page::CustomResources => self.custom_type.clone(),
+            // IP4: an object opened from an IP hit.
+            Page::Search => self.browse_open.as_ref().map(|o| o.res.clone()),
             p => p.primary(),
         };
         primary
@@ -380,6 +382,48 @@ impl KubeHuman {
                 .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         }
         cx.notify();
+    }
+
+    /// IP4: opens a Pod, Service or Node from an IP hit, loading its kind if needed.
+    pub(crate) fn open_ip_entry(&mut self, e: &kh_core::IpEntry, cx: &mut Context<Self>) {
+        self.search_open = None;
+        let res = match e.kind {
+            kh_core::IpKind::Pod => ResType::pods(),
+            kh_core::IpKind::Service => ResType::services(),
+            kh_core::IpKind::Node => ResType::nodes(),
+        };
+        self.open_object(res, e.key(), cx);
+        self.ensure_visible(cx);
+    }
+
+    /// IP4: the browse detail of an object opened from the Search page.
+    pub(crate) fn render_search_object(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if let Some((_, obj)) = self.opened() {
+            return self.render_browse_detail(t, &obj, cx);
+        }
+        let list = self
+            .browse_open
+            .as_ref()
+            .and_then(|o| self.list_state(&o.res));
+        match list {
+            Some(l) if l.error.is_some() => centered_note(
+                t,
+                "Couldn't load it",
+                l.error
+                    .as_ref()
+                    .map(|e| e.message.as_str())
+                    .unwrap_or_default(),
+            ),
+            Some(l) if !l.no_access.is_empty() && l.items.is_empty() => {
+                centered_note(t, "No access", "Your account can't list this kind here.")
+            }
+            Some(l) if !l.loading => centered_note(
+                t,
+                "Not found",
+                "It may be gone since the last refresh. Press ⌘R to refresh.",
+            ),
+            _ => centered_note(t, "Loading…", ""),
+        }
     }
 
     pub(crate) fn set_custom_type(&mut self, r: Option<ResType>, cx: &mut Context<Self>) {

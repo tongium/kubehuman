@@ -13,8 +13,8 @@ use std::time::Duration;
 use futures::channel::mpsc;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::batch::v1::{CronJob, Job};
-use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Secret};
-use kh_core::{ConfigMapObj, NamespaceScope, Namespaces, SecretObj, Workload};
+use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Node, Pod, Secret, Service};
+use kh_core::{ConfigMapObj, IpEntry, NamespaceScope, Namespaces, SecretObj, Workload};
 use kube::api::{Api, ListParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Client, Config};
@@ -89,6 +89,8 @@ pub enum FetchEvent {
     Secrets(Vec<SecretObj>),
     ConfigMaps(Vec<ConfigMapObj>),
     Workloads(Vec<Workload>),
+    /// Find by IP (IP1): Pods, Services and Nodes.
+    Ips(Vec<IpEntry>),
     /// A 403 for one namespace (or `*` for cluster-wide with nowhere to fall back).
     NoAccess {
         namespace: String,
@@ -250,6 +252,37 @@ async fn run_fetch(
     kind!(Job, "jobs", |v: Vec<Job>| FetchEvent::Workloads(
         v.into_iter().filter_map(convert::job).collect()
     ));
+    kind!(Pod, "pods", |v: Vec<Pod>| FetchEvent::Ips(
+        v.into_iter().filter_map(convert::pod_ips).collect()
+    ));
+    kind!(Service, "services", |v: Vec<Service>| FetchEvent::Ips(
+        v.into_iter().filter_map(convert::service_ips).collect()
+    ));
+    // IP5: Nodes are cluster-wide, with no per-namespace fallback.
+    {
+        let (client, sem, tx) = (client.clone(), sem.clone(), tx.clone());
+        tasks.push(tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await;
+            let map = |v: Vec<Node>| {
+                FetchEvent::Ips(v.into_iter().filter_map(convert::node_ips).collect())
+            };
+            match list_streamed(Api::<Node>::all(client), &tx, &map).await {
+                Ok(()) => {}
+                Err(e) if error::is_forbidden(&e) => {
+                    send(
+                        &tx,
+                        FetchEvent::NoAccess {
+                            namespace: "*".into(),
+                            what: "nodes",
+                        },
+                    );
+                }
+                Err(e) => {
+                    send(&tx, FetchEvent::Warning(warn("nodes", None, &e)));
+                }
+            }
+        }));
+    }
     for t in tasks {
         let _ = t.await;
     }

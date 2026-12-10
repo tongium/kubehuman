@@ -214,7 +214,7 @@ pub struct KubeHuman {
 impl KubeHuman {
     pub fn new(backend: Rc<Backend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let list_filter = cx.new(|cx| TextInput::new("Filter secrets", cx));
-        let search_input = cx.new(|cx| TextInput::new("Search config", cx));
+        let search_input = cx.new(|cx| TextInput::new("Search config or IP", cx));
         let picker_input = cx.new(|cx| TextInput::new("Filter", cx));
 
         let subs = vec![
@@ -512,6 +512,10 @@ impl KubeHuman {
                 target.add_workloads(v);
                 data_changed = streaming;
             }
+            FetchEvent::Ips(v) => {
+                target.add_ips(v);
+                data_changed = streaming;
+            }
             FetchEvent::NoAccess { namespace, what } => target.mark_no_access(namespace, what),
             FetchEvent::Warning(w) => st.warnings.push(w),
             FetchEvent::Failed(e) => {
@@ -741,6 +745,9 @@ impl KubeHuman {
 
     pub fn open_resource(&mut self, r: ResourceRef, key: Option<String>, cx: &mut Context<Self>) {
         self.selection = None;
+        if self.page == Page::Search {
+            self.browse_open = None;
+        }
         let slot = match self.page {
             Page::Search => &mut self.search_open,
             _ => &mut self.store_open,
@@ -918,6 +925,7 @@ impl KubeHuman {
     pub fn set_search_in(&mut self, scope: SearchIn, cx: &mut Context<Self>) {
         self.search_in = scope;
         self.search_open = None;
+        self.browse_open = None;
         self.run_search(cx);
     }
 

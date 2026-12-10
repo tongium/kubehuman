@@ -1,6 +1,7 @@
 //! UI-free models, namespace scope and config search for kubehuman.
 
 pub mod browse;
+pub mod ips;
 pub mod model;
 pub mod scope;
 pub mod search;
@@ -9,6 +10,7 @@ pub mod text;
 pub mod value;
 pub mod yaml_syntax;
 
+pub use ips::{Address, IpEntry, IpHit, IpKind};
 pub use model::{
     BulkRef, ConfigMapObj, ConfigValue, EnvSource, EnvVar, Kind, ResourceRef, SecretObj, Workload,
 };

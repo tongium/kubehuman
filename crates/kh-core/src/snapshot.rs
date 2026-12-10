@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use crate::ips::IpEntry;
 use crate::model::{ConfigMapObj, Kind, ResourceRef, SecretObj, Workload};
 
 /// What we know about the cluster's namespaces (R14).
@@ -22,6 +23,8 @@ pub struct Snapshot {
     pub secrets: Vec<Arc<SecretObj>>,
     pub config_maps: Vec<Arc<ConfigMapObj>>,
     pub workloads: Vec<Arc<Workload>>,
+    /// Find by IP (IP1): slim records of Pods, Services and Nodes.
+    pub ips: Vec<Arc<IpEntry>>,
     /// Namespace → what couldn't be read there (R14 "no access").
     pub no_access: BTreeMap<String, BTreeSet<&'static str>>,
     /// Unix seconds when the fetch started; `None` until the first fetch.
@@ -45,6 +48,12 @@ impl Snapshot {
         self.workloads.extend(items.into_iter().map(Arc::new));
         self.workloads
             .sort_by(|a, b| (&a.namespace, a.kind, &a.name).cmp(&(&b.namespace, b.kind, &b.name)));
+    }
+
+    pub fn add_ips(&mut self, items: Vec<IpEntry>) {
+        self.ips.extend(items.into_iter().map(Arc::new));
+        self.ips
+            .sort_by(|a, b| (a.kind, &a.namespace, &a.name).cmp(&(b.kind, &b.namespace, &b.name)));
     }
 
     pub fn mark_no_access(&mut self, namespace: impl Into<String>, what: &'static str) {

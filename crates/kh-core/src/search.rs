@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::ips::{IpHit, search_ips};
 use crate::model::{ConfigValue, EnvSource, Kind, ResourceRef};
 use crate::snapshot::{Snapshot, UsageIndex};
 use crate::text::{Snippet, find_ci, snippet};
@@ -10,6 +11,8 @@ const CONTEXT_CHARS: usize = 40;
 const PREVIEW_CHARS: usize = 80;
 /// Stop after this many groups so huge result sets stay responsive.
 pub const MAX_GROUPS: usize = 500;
+/// The same cap for IP hits (IP1).
+pub const MAX_IP_HITS: usize = 500;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchQuery {
@@ -28,10 +31,18 @@ pub enum SearchIn {
     ConfigMaps,
     Secrets,
     Env,
+    /// Find by IP (IP2).
+    Ips,
 }
 
 impl SearchIn {
-    pub const ALL: [SearchIn; 4] = [Self::All, Self::ConfigMaps, Self::Secrets, Self::Env];
+    pub const ALL: [SearchIn; 5] = [
+        Self::All,
+        Self::ConfigMaps,
+        Self::Secrets,
+        Self::Env,
+        Self::Ips,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -39,6 +50,7 @@ impl SearchIn {
             Self::ConfigMaps => "ConfigMaps",
             Self::Secrets => "Secrets",
             Self::Env => "Env vars",
+            Self::Ips => "IPs",
         }
     }
 
@@ -83,11 +95,18 @@ pub struct SearchGroup {
 pub struct SearchResults {
     pub groups: Vec<SearchGroup>,
     pub truncated: bool,
+    /// IP1: Pods, Services and Nodes with a matching address.
+    pub ip_hits: Vec<IpHit>,
+    pub ip_truncated: bool,
 }
 
 impl SearchResults {
     pub fn hit_count(&self) -> usize {
-        self.groups.iter().map(|g| g.hits.len()).sum()
+        self.groups.iter().map(|g| g.hits.len()).sum::<usize>() + self.ip_hits.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty() && self.ip_hits.is_empty()
     }
 }
 
@@ -97,6 +116,9 @@ pub fn search(snap: &Snapshot, q: &SearchQuery) -> SearchResults {
     let mut out = SearchResults::default();
     if needle.is_empty() {
         return out;
+    }
+    if q.scope.has(SearchIn::Ips) {
+        (out.ip_hits, out.ip_truncated) = search_ips(&snap.ips, needle, MAX_IP_HITS);
     }
     let usage = UsageIndex::build(&snap.workloads);
     let push = |out: &mut SearchResults, resource: ResourceRef, hits: Vec<Hit>| {
@@ -368,6 +390,37 @@ mod tests {
         assert_eq!(kinds(SearchIn::ConfigMaps), vec![Kind::ConfigMap]);
         assert_eq!(kinds(SearchIn::Secrets), vec![Kind::Secret]);
         assert_eq!(kinds(SearchIn::Env), vec![Kind::Deployment]);
+    }
+
+    #[test]
+    fn ips_are_searched_in_all_and_ips_only() {
+        use crate::ips::{Address, IpEntry, IpKind};
+        let mut snap = fixture();
+        snap.add_ips(vec![IpEntry {
+            kind: IpKind::Pod,
+            namespace: Some("app".into()),
+            name: "api-1".into(),
+            addresses: vec![Address {
+                ip: "10.42.0.7".into(),
+                label: "Pod IP",
+            }],
+            facts: vec![],
+        }]);
+        let run = |scope| {
+            search(
+                &snap,
+                &SearchQuery {
+                    text: "10.42".into(),
+                    include_secret_values: false,
+                    scope,
+                },
+            )
+        };
+        assert_eq!(run(SearchIn::All).ip_hits.len(), 1);
+        assert_eq!(run(SearchIn::Ips).ip_hits.len(), 1);
+        assert!(run(SearchIn::Ips).groups.is_empty());
+        assert!(run(SearchIn::ConfigMaps).ip_hits.is_empty());
+        assert_eq!(run(SearchIn::All).hit_count(), 1);
     }
 
     #[test]

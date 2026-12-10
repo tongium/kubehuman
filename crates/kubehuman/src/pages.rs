@@ -324,14 +324,14 @@ impl KubeHuman {
         let summary = if query.is_empty() {
             String::new()
         } else {
-            let groups = results.groups.len();
+            let groups = results.groups.len() + ip_entries(&results.ip_hits).len();
             format!(
                 "{} match{} in {} resource{}{}{}",
                 results.hit_count(),
                 if results.hit_count() == 1 { "" } else { "es" },
                 groups,
                 if groups == 1 { "" } else { "s" },
-                if results.truncated {
+                if results.truncated || results.ip_truncated {
                     " (first 500 shown)"
                 } else {
                     ""
@@ -345,10 +345,11 @@ impl KubeHuman {
             centered_note(
                 t,
                 "Find where a value is set and who uses it",
-                "Type in the sidebar search field (⌘F). It searches ConfigMaps, Secret keys and env vars. \
-                 Try a hostname, a key like DB_PASSWORD, or a ConfigMap name.",
+                "Type in the sidebar search field (⌘F). It searches ConfigMaps, Secret keys, env vars \
+                 and the IPs of Pods, Services and Nodes. Try a hostname, a key like DB_PASSWORD, \
+                 or an IP like 10.42.3.17.",
             )
-        } else if results.groups.is_empty() && self.results_for.trim() == query {
+        } else if results.is_empty() && self.results_for.trim() == query {
             centered_note(
                 t,
                 "No matches",
@@ -365,6 +366,7 @@ impl KubeHuman {
                 .flex_col()
                 .flex_1()
                 .overflow_y_scroll()
+                .children(self.render_ip_hits(t, &results.ip_hits, cx))
                 .children(results.groups.iter().enumerate().map(|(gi, g)| {
                     let active = selected.as_ref() == Some(&g.resource);
                     let r = g.resource.clone();
@@ -557,10 +559,100 @@ impl KubeHuman {
                     )
                     .child(self.splitter(Column::Results, t, cx))
                     .child(match selected {
+                        _ if self.browse_open.is_some() => self.render_search_object(t, cx),
                         Some(_) => self.render_detail(t, cx),
                         None => centered_note(t, "", "Pick a result to see the full resource."),
                     }),
             )
+    }
+
+    /// IP3: one group per object, listing its matched addresses.
+    fn render_ip_hits(
+        &self,
+        t: &Theme,
+        hits: &[kh_core::IpHit],
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let open_key = self.browse_open.as_ref().map(|o| o.key.clone());
+        ip_entries(hits)
+            .into_iter()
+            .enumerate()
+            .map(|(gi, group)| {
+                let e = group[0].entry.clone();
+                let active = open_key.as_deref() == Some(e.key().as_str())
+                    && self
+                        .browse_open
+                        .as_ref()
+                        .is_some_and(|o| o.res.kind == e.kind.label());
+                let open = e.clone();
+                div()
+                    .id(("ip-group", gi))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(t.selected))
+                    .when(!active, |d| d.hover(|s| s.bg(t.hover)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(ui::badge(e.kind.label(), t.success, t.hover))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(e.name.clone()),
+                            )
+                            .children(
+                                e.namespace.clone().map(|ns| {
+                                    div().text_size(px(11.)).text_color(t.faint).child(ns)
+                                }),
+                            ),
+                    )
+                    .children(group.iter().map(|h| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(8.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(MONO)
+                                    .text_size(px(12.))
+                                    .child(ui::highlighted(
+                                        t,
+                                        h.address.ip.clone(),
+                                        vec![h.matched.clone()],
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(t.faint)
+                                    .child(h.address.label),
+                            )
+                    }))
+                    .when(!e.facts.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .px(px(8.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(t.muted)
+                                .child(e.facts.join(" · ")),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_ip_entry(&open, cx)))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     // ---------- Detail pane ----------
@@ -1200,4 +1292,10 @@ fn keys_label(n: usize) -> String {
 
 fn short_type(t: &str) -> &str {
     t.strip_prefix("kubernetes.io/").unwrap_or(t)
+}
+
+/// IP hits grouped by object, in order. Hits of one object are next to each other.
+fn ip_entries(hits: &[kh_core::IpHit]) -> Vec<&[kh_core::IpHit]> {
+    hits.chunk_by(|a, b| std::sync::Arc::ptr_eq(&a.entry, &b.entry))
+        .collect()
 }

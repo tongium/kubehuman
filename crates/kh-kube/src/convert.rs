@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::batch::v1::{CronJob, Job};
-use k8s_openapi::api::core::v1::{ConfigMap, PodSpec, Secret};
+use k8s_openapi::api::core::v1::{ConfigMap, Node, Pod, PodSpec, Secret, Service};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use kh_core::ips::pod_owner;
 use kh_core::{
-    BulkRef, ConfigMapObj, ConfigValue, EnvSource, EnvVar, Kind, SecretObj, SecretValue, Workload,
+    Address, BulkRef, ConfigMapObj, ConfigValue, EnvSource, EnvVar, IpEntry, IpKind, Kind,
+    SecretObj, SecretValue, Workload,
 };
 use zeroize::Zeroize;
 
@@ -213,6 +215,137 @@ pub fn job(d: Job) -> Option<Workload> {
     Some(workload(Kind::Job, &d.metadata, spec))
 }
 
+/// IP3, IP6: a running Pod's IPs, node, owner and phase. Finished Pods are left out.
+pub fn pod_ips(p: Pod) -> Option<IpEntry> {
+    let (namespace, name) = ns_name(&p.metadata);
+    let status = p.status.unwrap_or_default();
+    let phase = status.phase.unwrap_or_default();
+    if matches!(phase.as_str(), "Succeeded" | "Failed") {
+        return None;
+    }
+    let mut ips: Vec<String> = status
+        .pod_ips
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| i.ip)
+        .collect();
+    if ips.is_empty() {
+        ips.extend(status.pod_ip);
+    }
+    // Pods on the host network share the node's IP; that's still useful to find.
+    let host = p
+        .spec
+        .as_ref()
+        .and_then(|s| s.host_network)
+        .unwrap_or(false);
+    let label = if host { "host network" } else { "Pod IP" };
+    let addresses: Vec<Address> = ips.into_iter().map(|ip| Address { ip, label }).collect();
+    if addresses.is_empty() {
+        return None;
+    }
+    let hash = p
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|l| l.get("pod-template-hash"))
+        .map(String::as_str);
+    let mut facts = Vec::new();
+    if let Some(node) = p.spec.and_then(|s| s.node_name) {
+        facts.push(format!("on {node}"));
+    }
+    let owner = p
+        .metadata
+        .owner_references
+        .as_ref()
+        .and_then(|o| o.iter().find(|r| r.controller == Some(true)).or(o.first()));
+    if let Some(o) = owner {
+        facts.push(pod_owner(&o.kind, &o.name, hash));
+    }
+    if !phase.is_empty() {
+        facts.push(phase);
+    }
+    Some(IpEntry {
+        kind: IpKind::Pod,
+        namespace: Some(namespace),
+        name,
+        addresses,
+        facts,
+    })
+}
+
+/// IP1: cluster IPs, external IPs and load balancer ingress IPs.
+pub fn service_ips(s: Service) -> Option<IpEntry> {
+    let (namespace, name) = ns_name(&s.metadata);
+    let spec = s.spec.unwrap_or_default();
+    let mut addresses = Vec::new();
+    let mut push = |ip: String, label: &'static str| {
+        if !ip.is_empty() && ip != "None" && !addresses.iter().any(|a: &Address| a.ip == ip) {
+            addresses.push(Address { ip, label });
+        }
+    };
+    let cluster = spec.cluster_ips.unwrap_or_default();
+    if cluster.is_empty() {
+        spec.cluster_ip
+            .into_iter()
+            .for_each(|ip| push(ip, "cluster IP"));
+    } else {
+        cluster.into_iter().for_each(|ip| push(ip, "cluster IP"));
+    }
+    for ip in spec.external_ips.unwrap_or_default() {
+        push(ip, "external IP");
+    }
+    let ingress = s
+        .status
+        .and_then(|st| st.load_balancer)
+        .and_then(|lb| lb.ingress)
+        .unwrap_or_default();
+    for ip in ingress.into_iter().filter_map(|i| i.ip) {
+        push(ip, "load balancer");
+    }
+    if addresses.is_empty() {
+        return None;
+    }
+    Some(IpEntry {
+        kind: IpKind::Service,
+        namespace: Some(namespace),
+        name,
+        addresses,
+        facts: spec.type_.into_iter().collect(),
+    })
+}
+
+/// IP1: a Node's internal and external IPs.
+pub fn node_ips(n: Node) -> Option<IpEntry> {
+    let name = n.metadata.name.unwrap_or_default();
+    let addresses: Vec<Address> = n
+        .status
+        .and_then(|s| s.addresses)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|a| {
+            let label = match a.type_.as_str() {
+                "InternalIP" => "InternalIP",
+                "ExternalIP" => "ExternalIP",
+                _ => return None,
+            };
+            Some(Address {
+                ip: a.address,
+                label,
+            })
+        })
+        .collect();
+    if addresses.is_empty() {
+        return None;
+    }
+    Some(IpEntry {
+        kind: IpKind::Node,
+        namespace: None,
+        name,
+        addresses,
+        facts: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +406,86 @@ mod tests {
             }"#,
         )
         .unwrap()
+    }
+
+    fn pod(json: &str) -> Pod {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn running_pod_has_ips_node_and_deployment_owner() {
+        let e = pod_ips(pod(r#"{
+            "metadata": {"name": "api-5d9c7b-x1", "namespace": "app",
+                "labels": {"pod-template-hash": "5d9c7b"},
+                "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet",
+                    "name": "api-5d9c7b", "uid": "u", "controller": true}]},
+            "spec": {"nodeName": "node-a", "containers": []},
+            "status": {"phase": "Running", "podIP": "10.42.0.7",
+                "podIPs": [{"ip": "10.42.0.7"}, {"ip": "fd00::7"}]}
+        }"#))
+        .unwrap();
+        assert_eq!(e.kind, IpKind::Pod);
+        assert_eq!(e.key(), "app/api-5d9c7b-x1");
+        let ips: Vec<&str> = e.addresses.iter().map(|a| a.ip.as_str()).collect();
+        assert_eq!(ips, vec!["10.42.0.7", "fd00::7"]);
+        assert_eq!(e.facts, vec!["on node-a", "deploy/api", "Running"]);
+    }
+
+    #[test]
+    fn finished_and_unscheduled_pods_are_skipped() {
+        let done = r#"{"metadata": {"name": "j", "namespace": "a"},
+            "status": {"phase": "Succeeded", "podIP": "10.0.0.1"}}"#;
+        assert!(pod_ips(pod(done)).is_none());
+        let pending = r#"{"metadata": {"name": "p", "namespace": "a"},
+            "status": {"phase": "Pending"}}"#;
+        assert!(pod_ips(pod(pending)).is_none());
+    }
+
+    #[test]
+    fn service_ips_skip_headless_and_duplicates() {
+        let s: Service = serde_json::from_str(
+            r#"{"metadata": {"name": "web", "namespace": "a"},
+                "spec": {"type": "LoadBalancer", "clusterIP": "10.96.0.5",
+                    "clusterIPs": ["10.96.0.5"], "externalIPs": ["203.0.113.9"]},
+                "status": {"loadBalancer": {"ingress": [{"ip": "203.0.113.9"},
+                    {"ip": "198.51.100.4"}, {"hostname": "lb.example.com"}]}}}"#,
+        )
+        .unwrap();
+        let e = service_ips(s).unwrap();
+        let got: Vec<(&str, &str)> = e
+            .addresses
+            .iter()
+            .map(|a| (a.ip.as_str(), a.label))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("10.96.0.5", "cluster IP"),
+                ("203.0.113.9", "external IP"),
+                ("198.51.100.4", "load balancer"),
+            ]
+        );
+        assert_eq!(e.facts, vec!["LoadBalancer"]);
+        let headless: Service = serde_json::from_str(
+            r#"{"metadata": {"name": "h", "namespace": "a"}, "spec": {"clusterIP": "None"}}"#,
+        )
+        .unwrap();
+        assert!(service_ips(headless).is_none());
+    }
+
+    #[test]
+    fn node_ips_keep_internal_and_external_only() {
+        let n: Node = serde_json::from_str(
+            r#"{"metadata": {"name": "node-a"},
+                "status": {"addresses": [{"type": "InternalIP", "address": "192.168.1.10"},
+                    {"type": "Hostname", "address": "node-a"},
+                    {"type": "ExternalIP", "address": "203.0.113.20"}]}}"#,
+        )
+        .unwrap();
+        let e = node_ips(n).unwrap();
+        assert_eq!(e.namespace, None);
+        assert_eq!(e.key(), "/node-a");
+        let labels: Vec<&str> = e.addresses.iter().map(|a| a.label).collect();
+        assert_eq!(labels, vec!["InternalIP", "ExternalIP"]);
     }
 }

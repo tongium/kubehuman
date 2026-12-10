@@ -228,6 +228,39 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     handle.update(cx, |v, _, cx| v.set_search_in(kh_core::SearchIn::All, cx))?;
     wait(600).await;
 
+    // Find by IP (IP1–IP4): a partial IP lists Pods, then opening one shows its detail.
+    handle.update(cx, |v, _, cx| {
+        v.search_input.update(cx, |i, cx| i.set_text("10.42.", cx))
+    })?;
+    wait(800).await;
+    handle.update(cx, |v, _, _| {
+        anyhow::ensure!(
+            v.results.ip_hits.len() >= 2,
+            "partial IP should match several pods"
+        );
+        anyhow::Ok(())
+    })??;
+    shot("3c-ip-search", cx)?;
+    handle.update(cx, |v, _, cx| {
+        let e = v.results.ip_hits[0].entry.clone();
+        v.open_ip_entry(&e, cx);
+    })?;
+    wait(1200).await;
+    shot("3d-ip-open", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.search_input
+            .update(cx, |i, cx| i.set_text("10.96.12.4", cx));
+        v.set_search_in(kh_core::SearchIn::Ips, cx);
+    })?;
+    wait(800).await;
+    shot("3e-ip-service", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.set_search_in(kh_core::SearchIn::All, cx);
+        v.search_input
+            .update(cx, |i, cx| i.set_text("postgres", cx));
+    })?;
+    wait(600).await;
+
     // R17: a selection inside a ConfigMap value, then ⌘C.
     handle.update(cx, |v, _, cx| {
         let r = ResourceRef::new(Kind::ConfigMap, "payments", "app-config");

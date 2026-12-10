@@ -4,6 +4,7 @@ A read-only Kubernetes desktop app for macOS. Answer everyday cluster questions 
 
 - **Read secrets:** values decoded and masked until you reveal them. Copy a value without revealing it.
 - **Search config:** find a key or value across ConfigMaps, Secrets and env vars, and see which workloads use it.
+- **Find by IP:** paste an IP (or part of one) to see which Pod, Service or Node it belongs to.
 - **Browse resources:** workloads, config, network and more, and how they relate.
 - **Switch cluster and namespace:** pick any context from your kubeconfig.
 
@@ -60,7 +61,7 @@ To update: `git pull`, then build and install again.
 | ⌘K | Switch context |
 | ⇧⌘N | Choose namespaces |
 | ⌘1 | Secrets |
-| ⌘F | Search |
+| ⌘F | Search config or IPs |
 | ⌘R | Refresh |
 | ⌘, | Settings |
 
