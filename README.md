@@ -49,17 +49,17 @@ Read-only Kubernetes for macOS. Answer everyday cluster questions in seconds, wi
 ### Homebrew
 ```sh
 brew tap tongium/kubehuman https://github.com/tongium/kubehuman
-brew install --HEAD kubehuman
+brew install kubehuman
 ln -sf "$(brew --prefix kubehuman)/KubeHuman.app" ~/Applications/KubeHuman.app
 ```
 
 - The last line adds the app to Launchpad, Spotlight and the Dock.
 - Builds from source, so it takes a few minutes. Homebrew installs Rust for the build. Needs the Xcode command-line tools (`xcode-select --install`).
-- `--HEAD` builds the latest `main`.
+- For the latest `main` instead of the release: `brew install --HEAD kubehuman`.
 
 | Task | Command |
 |---|---|
-| Update | `brew upgrade --fetch-HEAD kubehuman` |
+| Update | `brew update && brew upgrade kubehuman` |
 | Uninstall | `brew uninstall kubehuman && rm -f ~/Applications/KubeHuman.app && brew untap tongium/kubehuman` |
 
 ### From source
