@@ -37,7 +37,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - **L13.** A 403 on `pods/log` shows "No access to logs". A container that hasn't started shows its waiting reason instead.
 
 ## Design
-- **Fetch:** `kh-kube` adds `Backend::logs(context, namespace, pod, LogRequest)` that returns a channel of lines. It uses `GET pods/{name}/log` with `timestamps`, `tailLines`, `limitBytes`, `previous` and `container`. Follow uses the same call with `follow=true`, streamed. Dropping the receiver cancels it. These are `get` calls, so the app stays read-only.
+- **Fetch:** `kh-kube` adds `Backend::logs(context, namespace, pod, LogRequest)` that returns a channel of lines. It uses `GET pods/{name}/log` with `timestamps`, `tailLines`, `limitBytes`, `previous` and `container`. Follow uses the same call with `follow=true`, streamed. Dropping the receiver cancels it within 1s, even on a quiet followed log (the task checks for a dropped receiver, not only failed sends). These are `get` calls, so the app stays read-only.
 - **Parse:** `kh-core::logs` turns a raw line into `LogLine { time, level, message, fields, raw }`. Detection, key lookup and levels are unit-tested.
 - **Render:** only visible lines are laid out (a virtual list with one-line rows), so 50,000 lines stay smooth. That's why a line opens in the inspector instead of expanding in place.
 - **Client:** logs use their own cached client without the 60s read timeout, so a quiet followed log isn't cut off.

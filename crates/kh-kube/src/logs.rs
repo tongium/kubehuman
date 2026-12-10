@@ -14,6 +14,8 @@ use crate::{Backend, KubeConfigs};
 pub const LIMIT_BYTES: i64 = 10 * 1024 * 1024;
 /// Lines are sent in batches of whatever has arrived, up to this many.
 const BATCH: usize = 500;
+/// How often a stream checks whether its receiver was dropped.
+const CANCEL_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct LogRequest {
@@ -49,7 +51,7 @@ impl Backend {
         let kubeconfig = (*configs.config).clone();
         let clients = self.log_clients.clone();
         self.runtime.spawn(async move {
-            let res = async {
+            let work = async {
                 let client =
                     crate::cached_stream_client(&clients, kubeconfig, &req.context).await?;
                 let api: Api<Pod> = Api::namespaced(client, &req.namespace);
@@ -58,14 +60,26 @@ impl Backend {
                     .await
                     .map_err(|e| log_error(&e))?;
                 stream_lines(Box::pin(reader), &tx).await
-            }
-            .await;
+            };
+            // A followed quiet container sends nothing, so a failed send can't be
+            // relied on to notice the receiver is gone; watch for it directly.
+            let res = tokio::select! {
+                res = work => res,
+                () = receiver_gone(&tx) => return,
+            };
             if let Err(e) = res {
                 let _ = tx.unbounded_send(LogEvent::Failed(e));
             }
             let _ = tx.unbounded_send(LogEvent::Done);
         });
         rx
+    }
+}
+
+/// Resolves once the receiver is dropped (the view closed or switched logs).
+async fn receiver_gone(tx: &mpsc::UnboundedSender<LogEvent>) {
+    while !tx.is_closed() {
+        tokio::time::sleep(CANCEL_POLL).await;
     }
 }
 
@@ -143,6 +157,17 @@ async fn stream_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn stream_stops_when_receiver_dropped() {
+        let (tx, rx) = mpsc::unbounded::<LogEvent>();
+        let gone = tokio::spawn(async move { receiver_gone(&tx).await });
+        tokio::time::sleep(CANCEL_POLL * 3).await;
+        assert!(!gone.is_finished());
+        drop(rx);
+        tokio::time::sleep(CANCEL_POLL * 2).await;
+        assert!(gone.is_finished());
+    }
 
     #[test]
     fn follow_drops_the_byte_cap() {

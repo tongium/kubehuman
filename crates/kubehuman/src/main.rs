@@ -58,21 +58,9 @@ fn main() {
             about::set_app_icon();
             input::bind_keys(cx);
             keys::bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(1240.), px(780.)), cx);
-            let backend = backend.clone();
-            let opening = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("KubeHuman".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(14.), px(15.))),
-                    }),
-                    window_min_size: Some(size(px(900.), px(560.))),
-                    ..Default::default()
-                },
-                move |window, cx| cx.new(|cx| app::KubeHuman::new(backend, window, cx)),
-            );
+            // One main window: closing it quits, so nothing keeps running in the background.
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let opening = open_main_window(backend.clone(), cx);
             #[allow(unused_variables)]
             cx.spawn(async move |cx| {
                 let handle = opening.await?;
@@ -83,4 +71,25 @@ fn main() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+/// Opens the main KubeHuman window.
+fn open_main_window(
+    backend: Rc<kh_kube::Backend>,
+    cx: &mut App,
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<app::KubeHuman>>> {
+    let bounds = Bounds::centered(None, size(px(1240.), px(780.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("KubeHuman".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(14.), px(15.))),
+            }),
+            window_min_size: Some(size(px(900.), px(560.))),
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| app::KubeHuman::new(backend, window, cx)),
+    )
 }
