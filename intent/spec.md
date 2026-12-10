@@ -30,7 +30,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod lo
   - ConfigMaps;
   - Secret keys;
   - workload `env`/`envFrom`.
-  - It starts from the search field at the top of the sidebar. Typing opens the results, and Esc clears the field and returns to the previous page.
+  - It starts from the search field in the top bar, which grows with the window. Typing opens the results, and Esc clears the field and returns to the previous page.
   - Filter chips limit it to All (default), ConfigMaps, Secrets or Env vars.
 - **R10.** Searching secret **values** is off by default. An explicit toggle turns it on, and matches stay masked.
 - **R11.** Results are grouped by resource, with a snippet of the match. Each ConfigMap or Secret result lists the workloads that use it.
@@ -86,7 +86,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod lo
   - `Formula/kubehuman.rb`: a Homebrew formula that builds from source with `cargo install --locked` and installs the binary and the app. The repo is its own tap. Building from source avoids notarization, which a prebuilt app or cask would need.
 - **Persistence:** only a settings file (`~/Library/Application Support/kubehuman/settings.json`), holding the namespace filter per context, the auto-clear toggle and the auto-refresh interval. It never holds values. `tracing` logs never include values.
 - **Errors (R4):** exec-plugin failures show only the command name, exit status and stderr, never stdout (it carries the token).
-- **UI:** top bar (context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (search field, then kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch.
+- **UI:** top bar (context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, search field, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch.
 - **Settings (⌘, or the toolbar icon):** a sheet for options that rarely change: auto-refresh interval, clipboard auto-clear, reset column widths. Esc or a click outside closes it. Frequent controls (context, namespaces, search filters, Secret values) stay in place. Light and dark follow the system. Keys: ⌘K context, ⇧⌘N namespaces, ⌘1 Secrets, ⌘2/⌘F search field, ⌘R refresh, ⌘, settings.
 
 ## How each constraint is met

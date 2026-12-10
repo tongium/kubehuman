@@ -5,7 +5,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
 ## Requirements
 
 ### Sidebar
-- **B1.** The sidebar has a search field on top (see [R9](../spec.md)), then kinds in sections with an icon each. Sections are separated by rules, and only Others is labelled. The list scrolls when it doesn't fit.
+- **B1.** The sidebar lists kinds in sections with an icon each. Sections are separated by rules, and only Others is labelled. The list scrolls when it doesn't fit.
 
   | Section | Items |
   |---|---|
@@ -28,6 +28,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
 - **B6.** Selecting a row opens a detail pane with two tabs:
   - **Summary:** a readable view per kind (table below).
   - **YAML:** the full object, read-only, syntax-coloured and selectable (R17). `metadata.managedFields` is dropped.
+  - Pods add **Logs** ([L1](../logs/spec.md)); Nodes and Pods add **Usage** ([U4](../usage/spec.md)).
 
   | Kind | Summary |
   |---|---|

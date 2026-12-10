@@ -85,6 +85,13 @@ pub enum DetailTab {
     Yaml,
     /// Pods only (logs spec L1).
     Logs,
+    /// Nodes and Pods (usage spec U4–U7).
+    Usage,
+}
+
+/// Nodes and Pods get a Usage tab (usage U4–U7).
+fn has_usage_tab(kind: &str) -> bool {
+    matches!(kind, "Node" | "Pod")
 }
 
 /// The object shown in the browse detail pane.
@@ -463,6 +470,14 @@ impl KubeHuman {
     /// Keeps per-object extras in step with the open object: a Node's pods (usage U4)
     /// and a Pod's logs (logs L12).
     pub(crate) fn sync_open(&mut self, cx: &mut Context<Self>) {
+        if self.detail_tab == DetailTab::Usage
+            && !self
+                .browse_open
+                .as_ref()
+                .is_some_and(|o| has_usage_tab(&o.res.kind))
+        {
+            self.detail_tab = DetailTab::Summary;
+        }
         self.sync_node_pods(cx);
         self.sync_logs(cx);
     }
@@ -982,6 +997,7 @@ impl KubeHuman {
         let name = obj.name.clone();
         let tab = self.detail_tab;
         let is_pod = obj.kind == "Pod";
+        let has_usage = has_usage_tab(&obj.kind);
         let api_version = obj
             .body
             .get("apiVersion")
@@ -1056,6 +1072,15 @@ impl KubeHuman {
                                 }),
                             ),
                         )
+                    })
+                    .when(has_usage, |d| {
+                        d.child(
+                            tab_button(t, "tab-usage", "Usage", tab == DetailTab::Usage).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.set_detail_tab(DetailTab::Usage, cx)
+                                }),
+                            ),
+                        )
                     }),
             );
 
@@ -1073,7 +1098,11 @@ impl KubeHuman {
         }
 
         let body: AnyElement = match tab {
-            DetailTab::Summary | DetailTab::Logs => self.render_summary(t, obj, &key, now, cx),
+            DetailTab::Usage if obj.kind == "Node" => self.render_node_usage(t, obj, cx),
+            DetailTab::Usage if is_pod => self.render_pod_usage(t, obj),
+            DetailTab::Summary | DetailTab::Logs | DetailTab::Usage => {
+                self.render_summary(t, obj, &key, now, cx)
+            }
             DetailTab::Yaml => {
                 let (yaml, tokens) = self.yaml_for(obj);
                 let colours = ui::yaml_highlights(t, &tokens);
@@ -1182,11 +1211,6 @@ impl KubeHuman {
                     .children(rows)
                     .into_any_element(),
             );
-        }
-        match obj.kind.as_str() {
-            "Node" => blocks.push(self.render_node_usage(t, obj, cx)),
-            "Pod" => blocks.push(self.render_pod_usage(t, obj)),
-            _ => {}
         }
         div().flex().flex_col().children(blocks).into_any_element()
     }

@@ -22,6 +22,8 @@ const TRAFFIC_LIGHTS_W: f32 = 80.;
 const CONTEXT_PILL_W: f32 = 200.;
 const NAMESPACE_PILL_W: f32 = 200.;
 const PILL_GAP: f32 = 8.;
+/// The top bar's search field grows up to this width.
+const SEARCH_MAX_W: f32 = 640.;
 
 impl Render for KubeHuman {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -211,13 +213,84 @@ impl KubeHuman {
                     cx.listener(|this, _, w, cx| this.open_popover(Popover::Namespace, w, cx)),
                 ),
             )
-            .child(div().flex_1())
+            .child(self.render_search_field(t, cx))
+            .child(div().flex_1().min_w(px(PILL_GAP)))
             .child(
                 ui::icon_button(t, "settings", ui::Icon::Settings, "Settings (⌘,)").on_click(
                     cx.listener(|this, _, w, cx| this.open_popover(Popover::Settings, w, cx)),
                 ),
             )
             .child(self.refresh_button(t, cx))
+    }
+
+    /// The search field (R5, IP1) sits in the top bar and grows with the window.
+    fn render_search_field(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let searching = self.page == Page::Search;
+        let has_query = !self.search_input.read(cx).text().is_empty();
+        div()
+            .id("nav-search")
+            .flex()
+            .flex_1()
+            .min_w(px(160.))
+            .max_w(px(SEARCH_MAX_W))
+            .items_center()
+            .gap(px(6.))
+            .h(px(28.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if searching { t.accent } else { t.border })
+            .bg(t.surface)
+            .text_size(px(13.))
+            .child(
+                gpui::svg()
+                    .flex_none()
+                    .path(ui::Icon::Search.path())
+                    .size(px(13.))
+                    .text_color(t.faint),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(self.search_input.clone()),
+            )
+            .map(|d| {
+                if has_query {
+                    d.child(
+                        div()
+                            .id("search-clear")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .tooltip(ui::tip("Clear (Esc)"))
+                            .child(
+                                gpui::svg()
+                                    .path(ui::Icon::Close.path())
+                                    .size(px(11.))
+                                    .text_color(t.faint),
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| this.clear_search(w, cx))),
+                    )
+                } else {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .pr(px(4.))
+                            .text_size(px(11.))
+                            .text_color(t.faint)
+                            .child("⌘F"),
+                    )
+                }
+            })
+            .tooltip(ui::tip("Search ConfigMaps, Secrets, env vars and IPs"))
+            .into_any_element()
     }
 
     /// The Refresh icon spins while loading and ignores clicks until done.
@@ -427,70 +500,6 @@ impl KubeHuman {
                 .bg(t.border)
         };
 
-        let searching = self.page == Page::Search;
-        let has_query = !self.search_input.read(cx).text().is_empty();
-        let search_field = div()
-            .id("nav-search")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .h(px(28.))
-            .pl(px(8.))
-            .pr(px(4.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(if searching { t.accent } else { t.border })
-            .bg(t.surface)
-            .text_size(px(13.))
-            .child(
-                gpui::svg()
-                    .flex_none()
-                    .path(ui::Icon::Search.path())
-                    .size(px(13.))
-                    .text_color(t.faint),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(self.search_input.clone()),
-            )
-            .map(|d| {
-                if has_query {
-                    d.child(
-                        div()
-                            .id("search-clear")
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(18.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.hover))
-                            .tooltip(ui::tip("Clear (Esc)"))
-                            .child(
-                                gpui::svg()
-                                    .path(ui::Icon::Close.path())
-                                    .size(px(11.))
-                                    .text_color(t.faint),
-                            )
-                            .on_click(cx.listener(|this, _, w, cx| this.clear_search(w, cx))),
-                    )
-                } else {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .pr(px(4.))
-                            .text_size(px(11.))
-                            .text_color(t.faint)
-                            .child("⌘F"),
-                    )
-                }
-            })
-            .tooltip(ui::tip("Search ConfigMaps, Secrets and env vars"));
-
         let mut footer: Vec<AnyElement> = Vec::new();
         if let Some(st) = self.state() {
             let s = &st.snapshot;
@@ -528,14 +537,6 @@ impl KubeHuman {
             .border_color(t.border)
             .child(
                 div()
-                    .flex_none()
-                    .px(px(10.))
-                    .pt(px(10.))
-                    .pb(px(6.))
-                    .child(search_field),
-            )
-            .child(
-                div()
                     .id("nav")
                     .flex()
                     .flex_col()
@@ -543,6 +544,7 @@ impl KubeHuman {
                     .min_h(px(0.))
                     .overflow_y_scroll()
                     .px(px(10.))
+                    .pt(px(10.))
                     .pb(px(10.))
                     .gap(px(1.))
                     .child(item("nav-nodes", ui::Icon::Server, "Nodes", Page::Nodes))

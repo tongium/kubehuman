@@ -46,6 +46,9 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
         v.set_node_sort(Some(kh_core::usage::SortBy::Cpu), cx);
         v.open_object(ResType::nodes(), "/node-a".into(), cx);
     })?;
+    wait(300).await;
+    shot("u0-node-summary", cx)?;
+    handle.update(cx, |v, _, cx| v.set_detail_tab(DetailTab::Usage, cx))?;
     wait(1200).await;
     handle.update(cx, |v, _, _| {
         let n = v
@@ -60,14 +63,7 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
         );
         Ok(())
     })??;
-    shot("u1-node", cx)?;
-    handle.update(cx, |v, _, cx| {
-        v.detail_scroll
-            .set_offset(gpui::point(gpui::px(0.), gpui::px(-2000.)));
-        cx.notify();
-    })?;
-    wait(300).await;
-    shot("u2-node-pods", cx)?;
+    shot("u1-node-usage", cx)?;
     handle.update(cx, |v, w, cx| v.show_page(Page::TopPods, w, cx))?;
     wait(1200).await;
     shot("u3-top-pods", cx)?;
@@ -81,13 +77,10 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
         v.ensure_visible(cx);
     })?;
     wait(800).await;
-    handle.update(cx, |v, _, cx| {
-        v.detail_scroll
-            .set_offset(gpui::point(gpui::px(0.), gpui::px(-2000.)));
-        cx.notify();
-    })?;
-    wait(300).await;
     shot("u4-top-pods-open", cx)?;
+    handle.update(cx, |v, _, cx| v.set_detail_tab(DetailTab::Usage, cx))?;
+    wait(300).await;
+    shot("u5-pod-usage", cx)?;
     handle.update(cx, |v, w, cx| v.show_page(Page::Deployments, w, cx))?;
     wait(1200).await;
     handle.update(

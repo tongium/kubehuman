@@ -3,7 +3,7 @@
 From: [intent.md](./intent.md). Status: draft for product owner review. Extends [../spec.md](../spec.md) and [../browse/spec.md](../browse/spec.md); their rules still apply.
 
 ## Requirements
-- **IP1.** The sidebar search (R9) also matches IP addresses of:
+- **IP1.** The search field (R9) also matches IP addresses of:
   - Pods: `status.podIPs`;
   - Services: cluster IPs, external IPs and load balancer ingress;
   - Nodes: all `status.addresses` of type InternalIP or ExternalIP.

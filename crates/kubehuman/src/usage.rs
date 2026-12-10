@@ -106,7 +106,10 @@ impl KubeHuman {
             return;
         }
         self.node_pods = None;
-        if let Some(node) = node {
+        // Listing a Node's pods spans every namespace, so it waits for the Usage tab.
+        if let Some(node) = node
+            && self.detail_tab == crate::browse::DetailTab::Usage
+        {
             self.load_node_pods(node, cx);
         }
     }
@@ -287,7 +290,7 @@ impl KubeHuman {
             .items_center()
             .gap(px(8.))
             .pb(px(6.))
-            .child(ui::label(t, "RESOURCES"))
+            .child(ui::label(t, "TOTALS"))
             .child(div().flex_1())
             .child(sort_chips(self.usage_sort, t, cx));
         let totals_block = div()
@@ -405,9 +408,7 @@ impl KubeHuman {
             .gap(px(6.))
             .px(px(20.))
             .py(px(12.))
-            .border_t_1()
-            .border_color(t.border)
-            .child(div().pb(px(4.)).child(ui::label(t, "RESOURCES")))
+            .child(div().pb(px(4.)).child(ui::label(t, "CONTAINERS")))
             .children(problem.map(|m| note_line(t, t.warn, m)))
             .children(u.containers.iter().map(|c| {
                 let oom = matches!((c.used.mem, c.limits.mem), (Some(x), Some(l)) if l > 0.0 && x >= 0.9 * l);
