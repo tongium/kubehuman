@@ -1,0 +1,306 @@
+//! Small building blocks so every screen shares one look.
+
+use std::ops::Range;
+
+use gpui::{
+    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, HighlightStyle, SharedString,
+    Stateful, StyledText, Window, div, prelude::*, px, svg,
+};
+
+use crate::theme::{MONO, Theme};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonKind {
+    Primary,
+    Secondary,
+}
+
+pub fn button(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+) -> Stateful<Div> {
+    let (bg, fg, border, hover) = match kind {
+        ButtonKind::Primary => (t.accent, t.accent_text, t.accent, t.accent),
+        ButtonKind::Secondary => (t.raised, t.text, t.border_strong, t.hover),
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .h(px(26.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(move |s| {
+            if kind == ButtonKind::Primary {
+                s.opacity(0.9)
+            } else {
+                s.bg(hover)
+            }
+        })
+        .child(label.into())
+}
+
+/// A small rounded tag, e.g. a resource kind.
+pub fn badge(text: impl Into<SharedString>, fg: gpui::Rgba, bg: gpui::Rgba) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(text.into())
+}
+
+pub fn kind_badge(t: &Theme, kind: kh_core::Kind) -> Div {
+    let (fg, bg) = match kind {
+        kh_core::Kind::Secret => (t.warn, t.warn_soft),
+        kh_core::Kind::ConfigMap => (t.accent, t.accent_soft),
+        _ => (t.success, t.hover),
+    };
+    badge(kind.label(), fg, bg)
+}
+
+pub fn label(t: &Theme, text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.faint)
+        .child(text.into())
+}
+
+pub fn mono(text: impl Into<SharedString>) -> Div {
+    div()
+        .font_family(MONO)
+        .text_size(px(12.))
+        .child(text.into())
+}
+
+/// A dot row used to mask secret values (R6).
+pub fn mask(t: &Theme) -> Div {
+    mono("••••••••••••").text_color(t.faint)
+}
+
+/// Text with highlighted ranges (search matches).
+pub fn highlighted(t: &Theme, text: String, ranges: Vec<Range<usize>>) -> AnyElement {
+    let style = HighlightStyle {
+        background_color: Some(t.highlight.into()),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    StyledText::new(text)
+        .with_highlights(ranges.into_iter().map(|r| (r, style)))
+        .into_any_element()
+}
+
+/// Colours for YAML tokens (browse B6).
+pub fn yaml_highlights(
+    t: &Theme,
+    tokens: &[(Range<usize>, kh_core::yaml_syntax::YamlToken)],
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    use kh_core::yaml_syntax::YamlToken as Y;
+    tokens
+        .iter()
+        .map(|(r, k)| {
+            let c = match k {
+                Y::Key => t.syn_key,
+                Y::String => t.syn_string,
+                Y::Number => t.syn_number,
+                Y::Literal => t.syn_literal,
+                Y::Punct | Y::Comment => t.faint,
+            };
+            (
+                r.clone(),
+                HighlightStyle {
+                    color: Some(c.into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+}
+
+/// Lays a selection over sorted, non-overlapping base highlights, splitting
+/// ranges so the result stays sorted and non-overlapping.
+pub fn merge_highlights(
+    base: &[(Range<usize>, HighlightStyle)],
+    sel: Option<(Range<usize>, HighlightStyle)>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some((sr, ss)) = sel.filter(|(r, _)| !r.is_empty()) else {
+        return base.to_vec();
+    };
+    let mut cuts: Vec<usize> = base
+        .iter()
+        .flat_map(|(r, _)| [r.start, r.end])
+        .chain([sr.start, sr.end])
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = Vec::new();
+    let mut bi = 0;
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        while bi < base.len() && base[bi].0.end <= a {
+            bi += 1;
+        }
+        let under = base.get(bi).filter(|(r, _)| r.start <= a).map(|(_, s)| *s);
+        let in_sel = sr.start <= a && b <= sr.end;
+        let style = match (under, in_sel) {
+            (Some(mut s), true) => {
+                s.background_color = ss.background_color;
+                s
+            }
+            (Some(s), false) => s,
+            (None, true) => ss,
+            (None, false) => continue,
+        };
+        out.push((a..b, style));
+    }
+    out
+}
+
+pub fn divider(t: &Theme) -> Div {
+    div().h(px(1.)).w_full().bg(t.border)
+}
+
+pub fn checkbox(t: &Theme, checked: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(14.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if checked { t.accent } else { t.border_strong })
+        .bg(if checked { t.accent } else { t.surface })
+        .text_color(t.accent_text)
+        .text_size(px(10.))
+        .when(checked, |d| d.child("✓"))
+}
+
+/// A plain text tooltip.
+pub struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::for_appearance(window.appearance());
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(5.))
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border_strong)
+            .text_color(t.text)
+            .text_size(px(11.))
+            .shadow_md()
+            .child(self.0.clone())
+    }
+}
+
+pub fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| cx.new(|_| Tip(text.into())).into()
+}
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Eye,
+    EyeOff,
+    Copy,
+    Refresh,
+    Search,
+    Server,
+    Layers,
+    Database,
+    Clock,
+    File,
+    Key,
+    Network,
+    Puzzle,
+    Close,
+}
+
+impl Icon {
+    pub fn path(self) -> &'static str {
+        match self {
+            Icon::Eye => "icons/eye.svg",
+            Icon::EyeOff => "icons/eye-off.svg",
+            Icon::Copy => "icons/copy.svg",
+            Icon::Refresh => "icons/refresh.svg",
+            Icon::Search => "icons/search.svg",
+            Icon::Server => "icons/server.svg",
+            Icon::Layers => "icons/layers.svg",
+            Icon::Database => "icons/database.svg",
+            Icon::Clock => "icons/clock.svg",
+            Icon::File => "icons/file.svg",
+            Icon::Key => "icons/key.svg",
+            Icon::Network => "icons/network.svg",
+            Icon::Puzzle => "icons/puzzle.svg",
+            Icon::Close => "icons/x.svg",
+        }
+    }
+}
+
+/// A square icon-only button with a tooltip.
+pub fn icon_button(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    icon: Icon,
+    tooltip: &'static str,
+) -> Stateful<Div> {
+    let (muted, text, hover) = (t.muted, t.text, t.hover);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded(px(6.))
+        .text_color(muted)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover).text_color(text))
+        .tooltip(tip(tooltip))
+        .child(svg().path(icon.path()).size(px(15.)).text_color(muted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_splits_base_ranges() {
+        let red = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        };
+        let sel = HighlightStyle {
+            background_color: Some(gpui::black()),
+            ..Default::default()
+        };
+        let base = vec![(0..4, red), (6..10, red)];
+        let out = merge_highlights(&base, Some((2..8, sel)));
+        let ranges: Vec<_> = out.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, vec![0..2, 2..4, 4..6, 6..8, 8..10]);
+        assert_eq!(out[1].1.font_weight, Some(FontWeight::BOLD));
+        assert!(out[1].1.background_color.is_some());
+        assert!(out[2].1.font_weight.is_none() && out[2].1.background_color.is_some());
+        assert!(out[4].1.background_color.is_none());
+        assert_eq!(merge_highlights(&base, None).len(), 2);
+    }
+}

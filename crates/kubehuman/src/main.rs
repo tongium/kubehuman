@@ -1,0 +1,77 @@
+//! kubehuman: a read-only Kubernetes viewer for humans.
+
+mod about;
+mod app;
+mod assets;
+mod browse;
+mod clipboard;
+mod input;
+mod pages;
+mod settings;
+#[cfg(feature = "screenshot")]
+mod shot;
+mod theme;
+mod ui;
+mod view;
+
+use std::rc::Rc;
+
+use gpui::{
+    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px,
+    size,
+};
+use gpui_platform::application;
+
+fn main() {
+    // Logs never include values; only names and error kinds are logged.
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .init();
+
+    // Apps opened from Finder get a minimal PATH; cloud login plugins live elsewhere.
+    if let Some(path) = kh_kube::shell::login_shell_path() {
+        // SAFETY: no other threads exist yet.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+
+    let backend = match kh_kube::Backend::new() {
+        Ok(b) => Rc::new(b),
+        Err(e) => {
+            eprintln!("kubehuman: could not start the network runtime: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    application()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            input::bind_keys(cx);
+            app::bind_keys(cx);
+            let bounds = Bounds::centered(None, size(px(1240.), px(780.)), cx);
+            let backend = backend.clone();
+            let opening = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("kubehuman".into()),
+                        appears_transparent: true,
+                        traffic_light_position: Some(point(px(14.), px(15.))),
+                    }),
+                    window_min_size: Some(size(px(900.), px(560.))),
+                    ..Default::default()
+                },
+                move |window, cx| cx.new(|cx| app::KubeHuman::new(backend, window, cx)),
+            );
+            #[allow(unused_variables)]
+            cx.spawn(async move |cx| {
+                let handle = opening.await?;
+                #[cfg(feature = "screenshot")]
+                shot::run(handle, cx).await?;
+                anyhow::Ok(())
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}

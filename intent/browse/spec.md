@@ -1,0 +1,57 @@
+# Spec: browse resources
+
+From: [intent.md](./intent.md). Status: ready for product owner review. Extends [../spec.md](../spec.md); its hard rules and R1–R17 still apply.
+
+## Requirements
+
+### Sidebar
+- **B1.** The sidebar has a search field on top (see [R9](../spec.md)), then kinds in sections with an icon each. Sections are separated by rules, and only Others is labelled. The list scrolls when it doesn't fit.
+
+  | Section | Items |
+  |---|---|
+  | Cluster | Nodes |
+  | Workloads | Deployments, StatefulSets, CronJobs |
+  | Config | ConfigMaps, Secrets |
+  | Network | Services |
+  | Others | Custom resources |
+
+### Lists
+- **B2.** Each page lists its kind in the active namespace scope (R13), filterable by name. Rows show name, namespace (when more than one), a status and age.
+- **B3.** Clicking a row opens it, expands its children and collapses other rows; the chevron toggles. Children:
+  - Deployment → its Pods: the Pod's ReplicaSet owner is named `<deployment>-<pod-template-hash>`.
+  - StatefulSet → its Pods, by `ownerReferences`.
+  - CronJob → its Jobs, by `ownerReferences`.
+- **B4.** ConfigMaps and Secrets pages use the snapshot (R5–R8, R15). Secrets are never loaded through the browse path, so they can't appear unmasked in YAML.
+- **B5.** Custom resources: the list first shows installed types grouped by API group, from `customresourcedefinitions`. On 403 it falls back to API discovery. Picking a type lists its objects.
+
+### Detail
+- **B6.** Selecting a row opens a detail pane with two tabs:
+  - **Summary:** a readable view per kind (table below).
+  - **YAML:** the full object, read-only, syntax-coloured and selectable (R17). `metadata.managedFields` is dropped.
+
+  | Kind | Summary |
+  |---|---|
+  | Node | Ready, roles, version, IPs, OS, runtime, capacity, taints, conditions |
+  | Deployment, StatefulSet | ready/desired, images, strategy or service, selector, conditions |
+  | CronJob | schedule, suspended, last run, active Jobs, images |
+  | Job | succeeded/completions, failed, start and finish |
+  | Pod | kubectl-style status (e.g. CrashLoopBackOff, OOMKilled, Terminating), ready, restarts, node, IP, containers with state and last termination |
+  | Service | type, cluster IP, external address, ports, selector |
+  | Custom | API version, conditions if any |
+
+  All kinds also show namespace, age, owner and labels.
+
+### Loading
+- **B7.** A page's kinds load when it's first opened, and stay cached per context.
+- **B8.** Refresh and auto-refresh (R15) reload the snapshot and the visible page's kinds. Other cached pages are marked stale and reload when next opened. "Updated" shows the visible page's data time.
+- **B9.** A 403 on a list shows "No access" in that list. Cluster-scoped kinds (Nodes, custom resource types) have no per-namespace fallback.
+
+## Design
+- **Fetch:** `kh-kube` lists with the dynamic API (`DynamicObject`), paginated, with the R14 per-namespace fallback. It refuses core `secrets`. One `kube::Client` is cached per context.
+- **Model:** `kh-core::browse` holds the raw object (JSON, without `managedFields`), the summaries, pod status, child linking and YAML (`serde-saphyr`). All are unit-tested.
+- **Stale results:** each (context, kind) list has its own generation, so a refresh can't drop a list that's still loading.
+
+## Out of scope
+- Standalone Pods, Jobs and ReplicaSets pages, DaemonSets, Ingresses and other kinds not listed in B1.
+- Pod logs, exec and port-forward (parent intent).
+- Live watching. Carried forward from the parent spec.

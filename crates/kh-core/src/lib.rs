@@ -1,0 +1,18 @@
+//! UI-free models, namespace scope and config search for kubehuman.
+
+pub mod browse;
+pub mod model;
+pub mod scope;
+pub mod search;
+pub mod snapshot;
+pub mod text;
+pub mod value;
+pub mod yaml_syntax;
+
+pub use model::{
+    BulkRef, ConfigMapObj, ConfigValue, EnvSource, EnvVar, Kind, ResourceRef, SecretObj, Workload,
+};
+pub use scope::NamespaceScope;
+pub use search::{Hit, HitValue, SearchGroup, SearchIn, SearchQuery, SearchResults, search};
+pub use snapshot::{Namespaces, Snapshot, UsageIndex};
+pub use value::SecretValue;

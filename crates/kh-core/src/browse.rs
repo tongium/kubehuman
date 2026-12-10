@@ -1,0 +1,1031 @@
+//! Browsing resources ([browse spec](../../../intent/browse/spec.md)): raw objects,
+//! kubectl-style status, per-kind summaries, parent → child links and YAML.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::text::age;
+
+/// A listable resource type (like kube's `ApiResource`, without the client).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ResType {
+    pub group: String,
+    pub version: String,
+    pub kind: String,
+    pub plural: String,
+    pub namespaced: bool,
+}
+
+impl ResType {
+    fn builtin(group: &str, version: &str, kind: &str, plural: &str, namespaced: bool) -> Self {
+        Self {
+            group: group.into(),
+            version: version.into(),
+            kind: kind.into(),
+            plural: plural.into(),
+            namespaced,
+        }
+    }
+    pub fn nodes() -> Self {
+        Self::builtin("", "v1", "Node", "nodes", false)
+    }
+    pub fn pods() -> Self {
+        Self::builtin("", "v1", "Pod", "pods", true)
+    }
+    pub fn services() -> Self {
+        Self::builtin("", "v1", "Service", "services", true)
+    }
+    pub fn deployments() -> Self {
+        Self::builtin("apps", "v1", "Deployment", "deployments", true)
+    }
+    pub fn stateful_sets() -> Self {
+        Self::builtin("apps", "v1", "StatefulSet", "statefulsets", true)
+    }
+    pub fn cron_jobs() -> Self {
+        Self::builtin("batch", "v1", "CronJob", "cronjobs", true)
+    }
+    pub fn jobs() -> Self {
+        Self::builtin("batch", "v1", "Job", "jobs", true)
+    }
+    pub fn crds() -> Self {
+        Self::builtin(
+            "apiextensions.k8s.io",
+            "v1",
+            "CustomResourceDefinition",
+            "customresourcedefinitions",
+            false,
+        )
+    }
+
+    pub fn api_version(&self) -> String {
+        if self.group.is_empty() {
+            self.version.clone()
+        } else {
+            format!("{}/{}", self.group, self.version)
+        }
+    }
+
+    /// B4: secrets only travel through the masked snapshot path.
+    pub fn is_secret(&self) -> bool {
+        self.group.is_empty() && (self.plural == "secrets" || self.kind == "Secret")
+    }
+
+    /// B3: the kind a row of this type expands to.
+    pub fn child(&self) -> Option<ResType> {
+        match (self.group.as_str(), self.kind.as_str()) {
+            ("apps", "Deployment") | ("apps", "StatefulSet") => Some(Self::pods()),
+            ("batch", "CronJob") => Some(Self::jobs()),
+            _ => None,
+        }
+    }
+
+    /// B5: a CRD's served type (the storage version, else the first served one).
+    pub fn from_crd(crd: &Value) -> Option<Self> {
+        let spec = crd.get("spec")?;
+        let versions = spec.get("versions")?.as_array()?;
+        let served = |v: &&Value| v.get("served").and_then(Value::as_bool) == Some(true);
+        let version = versions
+            .iter()
+            .filter(served)
+            .find(|v| v.get("storage").and_then(Value::as_bool) == Some(true))
+            .or_else(|| versions.iter().find(served))?;
+        Some(Self {
+            group: str_at(spec, &["group"])?.to_string(),
+            version: str_at(version, &["name"])?.to_string(),
+            kind: str_at(spec, &["names", "kind"])?.to_string(),
+            plural: str_at(spec, &["names", "plural"])?.to_string(),
+            namespaced: str_at(spec, &["scope"]) == Some("Namespaced"),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerRef {
+    pub kind: String,
+    pub name: String,
+}
+
+/// One listed object. Never a Secret (B4).
+#[derive(Clone, Debug)]
+pub struct RawObject {
+    pub kind: String,
+    pub namespace: Option<String>,
+    pub name: String,
+    pub created: Option<i64>,
+    pub deleting: bool,
+    pub labels: BTreeMap<String, String>,
+    pub owners: Vec<OwnerRef>,
+    /// The full object, without `metadata.managedFields`.
+    pub body: Value,
+}
+
+impl RawObject {
+    /// List items usually omit `apiVersion` and `kind`, so the listed type fills them in,
+    /// first, like `kubectl get -o yaml`. Returns `None` for Secrets (B4).
+    pub fn from_json(body: Value, kind: &str, api_version: &str) -> Option<Self> {
+        let Value::Object(mut fields) = body else {
+            return None;
+        };
+        let kind = fields
+            .remove("kind")
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_else(|| kind.to_string());
+        if kind == "Secret" {
+            return None;
+        }
+        let api_version = fields
+            .remove("apiVersion")
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_else(|| api_version.to_string());
+        if let Some(m) = fields.get_mut("metadata").and_then(Value::as_object_mut) {
+            m.remove("managedFields");
+        }
+        let mut ordered = serde_json::Map::new();
+        ordered.insert("apiVersion".into(), Value::String(api_version));
+        ordered.insert("kind".into(), Value::String(kind.clone()));
+        ordered.extend(fields);
+        let body = Value::Object(ordered);
+        let meta = body.get("metadata")?;
+        let name = str_at(meta, &["name"])?.to_string();
+        let labels = meta
+            .get("labels")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let owners = meta
+            .get("ownerReferences")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|o| {
+                        Some(OwnerRef {
+                            kind: str_at(o, &["kind"])?.to_string(),
+                            name: str_at(o, &["name"])?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            namespace: str_at(meta, &["namespace"]).map(String::from),
+            created: str_at(meta, &["creationTimestamp"]).and_then(parse_time),
+            deleting: meta.get("deletionTimestamp").is_some_and(|v| !v.is_null()),
+            kind,
+            name,
+            labels,
+            owners,
+            body,
+        })
+    }
+
+    /// Unique within one list: `namespace/name`.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.namespace.as_deref().unwrap_or(""), self.name)
+    }
+
+    pub fn yaml(&self) -> String {
+        to_yaml(&self.body)
+    }
+}
+
+/// B3: the children of `parent` among `candidates` (Pods or Jobs), sorted by name.
+pub fn children<'a>(
+    parent: &RawObject,
+    candidates: &'a [Arc<RawObject>],
+) -> Vec<&'a Arc<RawObject>> {
+    let mut out: Vec<&Arc<RawObject>> = candidates
+        .iter()
+        .filter(|c| {
+            c.namespace == parent.namespace
+                && parent_name(&parent.kind, c).as_deref() == Some(parent.name.as_str())
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// B3: children grouped by their parent's [`RawObject::key`], in one pass.
+pub fn group_children(
+    parent_kind: &str,
+    candidates: &[Arc<RawObject>],
+) -> HashMap<String, Vec<Arc<RawObject>>> {
+    let mut out: HashMap<String, Vec<Arc<RawObject>>> = HashMap::new();
+    for c in candidates {
+        if let Some(p) = parent_name(parent_kind, c) {
+            let key = format!("{}/{p}", c.namespace.as_deref().unwrap_or(""));
+            out.entry(key).or_default().push(c.clone());
+        }
+    }
+    for v in out.values_mut() {
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    out
+}
+
+/// The name of `child`'s parent of kind `parent_kind`, if it has one.
+fn parent_name(parent_kind: &str, child: &RawObject) -> Option<String> {
+    match parent_kind {
+        // Exact without listing ReplicaSets: the RS is named `<deployment>-<pod-template-hash>`.
+        "Deployment" => {
+            let hash = child.labels.get("pod-template-hash")?;
+            child
+                .owners
+                .iter()
+                .filter(|o| o.kind == "ReplicaSet")
+                .find_map(|o| o.name.strip_suffix(&format!("-{hash}")))
+                .map(String::from)
+        }
+        "StatefulSet" | "CronJob" => child
+            .owners
+            .iter()
+            .find(|o| o.kind == parent_kind)
+            .map(|o| o.name.clone()),
+        _ => None,
+    }
+}
+
+// ---------- status and summaries (B2, B6) ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    Good,
+    Warn,
+    Bad,
+    Neutral,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub text: String,
+    pub health: Health,
+}
+
+fn status(text: impl Into<String>, health: Health) -> Status {
+    Status {
+        text: text.into(),
+        health,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Section {
+    pub title: String,
+    pub rows: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Summary {
+    pub status: Status,
+    /// Short facts shown first.
+    pub fields: Vec<(String, String)>,
+    pub sections: Vec<Section>,
+}
+
+/// The one-line status for a list row.
+pub fn row_status(o: &RawObject) -> Status {
+    let b = &o.body;
+    match o.kind.as_str() {
+        "Pod" => pod_status(o).status,
+        "Deployment" | "StatefulSet" => {
+            let desired = int_at(b, &["spec", "replicas"]).unwrap_or(1);
+            let ready = int_at(b, &["status", "readyReplicas"]).unwrap_or(0);
+            let text = format!("{ready}/{desired} ready");
+            let stuck = conditions(b).iter().any(|c| {
+                c.kind == "Progressing" && c.reason.as_deref() == Some("ProgressDeadlineExceeded")
+            });
+            if desired == 0 {
+                status("Scaled to 0", Health::Neutral)
+            } else if stuck || ready == 0 {
+                status(text, Health::Bad)
+            } else if ready < desired {
+                status(text, Health::Warn)
+            } else {
+                status(text, Health::Good)
+            }
+        }
+        "CronJob" => {
+            let active = arr_len(b, &["status", "active"]);
+            if bool_at(b, &["spec", "suspend"]) {
+                status("Suspended", Health::Neutral)
+            } else if active > 0 {
+                status(format!("{active} running"), Health::Good)
+            } else {
+                status("Scheduled", Health::Neutral)
+            }
+        }
+        "Job" => {
+            let conds = conditions(b);
+            let has = |k: &str| conds.iter().any(|c| c.kind == k && c.status == "True");
+            if has("Complete") {
+                status("Complete", Health::Good)
+            } else if has("Failed") {
+                status("Failed", Health::Bad)
+            } else if int_at(b, &["status", "active"]).unwrap_or(0) > 0 {
+                status("Running", Health::Warn)
+            } else {
+                status("Pending", Health::Neutral)
+            }
+        }
+        "Node" => {
+            let ready = conditions(b)
+                .iter()
+                .any(|c| c.kind == "Ready" && c.status == "True");
+            let cordoned = bool_at(b, &["spec", "unschedulable"]);
+            match (ready, cordoned) {
+                (true, false) => status("Ready", Health::Good),
+                (true, true) => status("Ready, SchedulingDisabled", Health::Warn),
+                (false, _) => status("NotReady", Health::Bad),
+            }
+        }
+        "Service" => status(
+            str_at(b, &["spec", "type"]).unwrap_or("ClusterIP"),
+            Health::Neutral,
+        ),
+        _ => match conditions(b).iter().find(|c| c.kind == "Ready") {
+            Some(c) if c.status == "True" => status("Ready", Health::Good),
+            Some(c) => status(
+                c.reason.clone().unwrap_or_else(|| "Not ready".into()),
+                Health::Bad,
+            ),
+            None => status("", Health::Neutral),
+        },
+    }
+}
+
+pub struct PodStatus {
+    pub status: Status,
+    pub ready: String,
+    pub restarts: i64,
+}
+
+/// kubectl's STATUS column: the most telling container reason, else the phase.
+pub fn pod_status(o: &RawObject) -> PodStatus {
+    let b = &o.body;
+    let phase = str_at(b, &["status", "phase"]).unwrap_or("Pending");
+    let mut reason = str_at(b, &["status", "reason"])
+        .unwrap_or(phase)
+        .to_string();
+    let statuses = arr_at(b, &["status", "containerStatuses"]);
+    let total = arr_len(b, &["spec", "containers"]).max(statuses.len());
+    let ready = statuses
+        .iter()
+        .filter(|c| c.get("ready").and_then(Value::as_bool) == Some(true))
+        .count();
+    let restarts = statuses
+        .iter()
+        .filter_map(|c| c.get("restartCount").and_then(Value::as_i64))
+        .sum();
+
+    let mut initializing = false;
+    let inits = arr_at(b, &["status", "initContainerStatuses"]);
+    for (i, c) in inits.iter().enumerate() {
+        if let Some(t) = c.pointer("/state/terminated") {
+            if int_at(t, &["exitCode"]).unwrap_or(0) == 0 {
+                continue;
+            }
+            reason = match str_at(t, &["reason"]) {
+                Some(r) => format!("Init:{r}"),
+                None => format!("Init:ExitCode:{}", int_at(t, &["exitCode"]).unwrap_or(0)),
+            };
+        } else if let Some(r) = c
+            .pointer("/state/waiting/reason")
+            .and_then(Value::as_str)
+            .filter(|r| *r != "PodInitializing")
+        {
+            reason = format!("Init:{r}");
+        } else {
+            reason = format!("Init:{i}/{}", inits.len());
+        }
+        initializing = true;
+        break;
+    }
+
+    if !initializing {
+        for c in statuses.iter().rev() {
+            if let Some(r) = c.pointer("/state/waiting/reason").and_then(Value::as_str) {
+                reason = r.to_string();
+            } else if let Some(t) = c.pointer("/state/terminated") {
+                reason = match str_at(t, &["reason"]) {
+                    Some(r) => r.to_string(),
+                    None => match int_at(t, &["signal"]).filter(|s| *s != 0) {
+                        Some(s) => format!("Signal:{s}"),
+                        None => format!("ExitCode:{}", int_at(t, &["exitCode"]).unwrap_or(0)),
+                    },
+                };
+            }
+        }
+    }
+    if o.deleting && reason != "NodeLost" {
+        reason = "Terminating".into();
+    }
+
+    let health = match reason.as_str() {
+        "Running" if ready == total => Health::Good,
+        "Succeeded" | "Completed" => Health::Neutral,
+        "Running" | "Pending" | "ContainerCreating" | "PodInitializing" | "Terminating" => {
+            Health::Warn
+        }
+        r if r.starts_with("Init:") && r[5..].contains('/') => Health::Warn,
+        _ => Health::Bad,
+    };
+    PodStatus {
+        status: status(reason, health),
+        ready: format!("{ready}/{total}"),
+        restarts,
+    }
+}
+
+struct Condition {
+    kind: String,
+    status: String,
+    reason: Option<String>,
+    message: Option<String>,
+}
+
+fn conditions(b: &Value) -> Vec<Condition> {
+    arr_at(b, &["status", "conditions"])
+        .iter()
+        .filter_map(|c| {
+            Some(Condition {
+                kind: str_at(c, &["type"])?.to_string(),
+                status: str_at(c, &["status"]).unwrap_or("Unknown").to_string(),
+                reason: str_at(c, &["reason"]).map(String::from),
+                message: str_at(c, &["message"]).map(String::from),
+            })
+        })
+        .collect()
+}
+
+fn conditions_section(b: &Value) -> Option<Section> {
+    let rows: Vec<(String, String)> = conditions(b)
+        .into_iter()
+        .map(|c| {
+            let mut v = c.status;
+            for extra in [c.reason, c.message].into_iter().flatten() {
+                v.push_str(" · ");
+                v.push_str(&extra);
+            }
+            (c.kind, v)
+        })
+        .collect();
+    (!rows.is_empty()).then(|| Section {
+        title: "Conditions".into(),
+        rows,
+    })
+}
+
+fn containers_section(title: &str, pod_spec: Option<&Value>) -> Option<Section> {
+    let rows: Vec<(String, String)> = pod_spec
+        .and_then(|s| s.get("containers"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some((
+                str_at(c, &["name"])?.to_string(),
+                str_at(c, &["image"]).unwrap_or("").to_string(),
+            ))
+        })
+        .collect();
+    (!rows.is_empty()).then(|| Section {
+        title: title.into(),
+        rows,
+    })
+}
+
+fn map_section(title: &str, map: Option<&Value>) -> Option<Section> {
+    let rows: Vec<(String, String)> = map
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                v.as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| v.to_string()),
+            )
+        })
+        .collect();
+    (!rows.is_empty()).then(|| Section {
+        title: title.into(),
+        rows,
+    })
+}
+
+/// B6: the Summary tab.
+pub fn summary(o: &RawObject, now: i64) -> Summary {
+    let b = &o.body;
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let mut sections: Vec<Section> = Vec::new();
+    let mut field = |k: &str, v: Option<String>| {
+        if let Some(v) = v.filter(|v| !v.is_empty()) {
+            fields.push((k.to_string(), v));
+        }
+    };
+    let s = |p: &[&str]| str_at(b, p).map(String::from);
+
+    match o.kind.as_str() {
+        "Pod" => {
+            let ps = pod_status(o);
+            field("Ready", Some(ps.ready));
+            field("Restarts", Some(ps.restarts.to_string()));
+            field("Node", s(&["spec", "nodeName"]));
+            field("Pod IP", s(&["status", "podIP"]));
+            field("QoS", s(&["status", "qosClass"]));
+            let statuses = arr_at(b, &["status", "containerStatuses"]);
+            let rows: Vec<(String, String)> = arr_at(b, &["spec", "containers"])
+                .iter()
+                .filter_map(|c| {
+                    let name = str_at(c, &["name"])?;
+                    let st = statuses.iter().find(|x| str_at(x, &["name"]) == Some(name));
+                    let mut parts = vec![str_at(c, &["image"]).unwrap_or("").to_string()];
+                    if let Some(st) = st {
+                        let state = st
+                            .get("state")
+                            .and_then(Value::as_object)
+                            .and_then(|m| m.iter().next())
+                            .map(|(k, v)| match str_at(v, &["reason"]) {
+                                Some(r) => format!("{k} ({r})"),
+                                None => k.clone(),
+                            });
+                        parts.extend(state);
+                        let ready = st.get("ready").and_then(Value::as_bool) == Some(true);
+                        parts.push(if ready { "ready" } else { "not ready" }.into());
+                        let n = int_at(st, &["restartCount"]).unwrap_or(0);
+                        if n > 0 {
+                            parts.push(format!("{n} restarts"));
+                        }
+                        if let Some(r) = st
+                            .pointer("/lastState/terminated/reason")
+                            .and_then(Value::as_str)
+                        {
+                            parts.push(format!("last: {r}"));
+                        }
+                    }
+                    Some((name.to_string(), parts.join(" · ")))
+                })
+                .collect();
+            if !rows.is_empty() {
+                sections.push(Section {
+                    title: "Containers".into(),
+                    rows,
+                });
+            }
+        }
+        "Deployment" | "StatefulSet" => {
+            let desired = int_at(b, &["spec", "replicas"]).unwrap_or(1);
+            let n = |p: &str| int_at(b, &["status", p]).unwrap_or(0);
+            field("Replicas", Some(format!("{desired} desired")));
+            field(
+                "Status",
+                Some(format!(
+                    "{} ready · {} updated · {} available",
+                    n("readyReplicas"),
+                    n("updatedReplicas"),
+                    n("availableReplicas")
+                )),
+            );
+            field("Strategy", s(&["spec", "strategy", "type"]));
+            field("Update strategy", s(&["spec", "updateStrategy", "type"]));
+            field("Service", s(&["spec", "serviceName"]));
+            field(
+                "Selector",
+                b.pointer("/spec/selector/matchLabels").map(join_map),
+            );
+            sections.extend(containers_section(
+                "Images",
+                b.pointer("/spec/template/spec"),
+            ));
+        }
+        "CronJob" => {
+            field("Schedule", s(&["spec", "schedule"]));
+            field("Time zone", s(&["spec", "timeZone"]));
+            field(
+                "Suspended",
+                Some(
+                    if bool_at(b, &["spec", "suspend"]) {
+                        "Yes"
+                    } else {
+                        "No"
+                    }
+                    .into(),
+                ),
+            );
+            field(
+                "Last run",
+                s(&["status", "lastScheduleTime"])
+                    .and_then(|t| parse_time(&t))
+                    .map(|t| format!("{} ago", age(t, now))),
+            );
+            field(
+                "Active jobs",
+                Some(arr_len(b, &["status", "active"]).to_string()),
+            );
+            sections.extend(containers_section(
+                "Images",
+                b.pointer("/spec/jobTemplate/spec/template/spec"),
+            ));
+        }
+        "Job" => {
+            let n = |p: &str| int_at(b, &["status", p]).unwrap_or(0);
+            let completions = int_at(b, &["spec", "completions"]).unwrap_or(1);
+            field(
+                "Succeeded",
+                Some(format!("{}/{completions}", n("succeeded"))),
+            );
+            field("Failed", Some(n("failed").to_string()));
+            field("Active", Some(n("active").to_string()));
+            let at = |p: &str| {
+                s(&["status", p])
+                    .and_then(|t| parse_time(&t))
+                    .map(|t| format!("{} ago", age(t, now)))
+            };
+            field("Started", at("startTime"));
+            field("Finished", at("completionTime"));
+            sections.extend(containers_section(
+                "Images",
+                b.pointer("/spec/template/spec"),
+            ));
+        }
+        "Node" => {
+            let roles: Vec<&str> = o
+                .labels
+                .keys()
+                .filter_map(|k| k.strip_prefix("node-role.kubernetes.io/"))
+                .collect();
+            field("Roles", Some(roles.join(", ")));
+            let info = |k: &str| s(&["status", "nodeInfo", k]);
+            field("Version", info("kubeletVersion"));
+            let addresses: Vec<String> = arr_at(b, &["status", "addresses"])
+                .iter()
+                .filter_map(|a| {
+                    Some(format!(
+                        "{} ({})",
+                        str_at(a, &["address"])?,
+                        str_at(a, &["type"])?
+                    ))
+                })
+                .collect();
+            field("Addresses", Some(addresses.join(", ")));
+            field("OS", info("osImage"));
+            field("Kernel", info("kernelVersion"));
+            field("Runtime", info("containerRuntimeVersion"));
+            let res = |k: &str| {
+                let cap = |r: &str| s(&["status", "capacity", r]).unwrap_or_default();
+                let alloc = |r: &str| s(&["status", "allocatable", r]).unwrap_or_default();
+                (!cap(k).is_empty())
+                    .then(|| format!("{} capacity · {} allocatable", cap(k), alloc(k)))
+            };
+            field("CPU", res("cpu"));
+            field("Memory", res("memory"));
+            field("Pods", res("pods"));
+            let taints: Vec<(String, String)> = arr_at(b, &["spec", "taints"])
+                .iter()
+                .filter_map(|t| {
+                    let key = str_at(t, &["key"])?;
+                    let v = str_at(t, &["value"]).unwrap_or("");
+                    Some((
+                        key.to_string(),
+                        format!("{v}:{}", str_at(t, &["effect"]).unwrap_or("")),
+                    ))
+                })
+                .collect();
+            if !taints.is_empty() {
+                sections.push(Section {
+                    title: "Taints".into(),
+                    rows: taints,
+                });
+            }
+        }
+        "Service" => {
+            field("Type", s(&["spec", "type"]));
+            field("Cluster IP", s(&["spec", "clusterIP"]));
+            let external: Vec<String> = arr_at(b, &["status", "loadBalancer", "ingress"])
+                .iter()
+                .filter_map(|i| str_at(i, &["ip"]).or_else(|| str_at(i, &["hostname"])))
+                .map(String::from)
+                .chain(
+                    arr_at(b, &["spec", "externalIPs"])
+                        .iter()
+                        .filter_map(|v| v.as_str().map(String::from)),
+                )
+                .collect();
+            field("External", Some(external.join(", ")));
+            field("External name", s(&["spec", "externalName"]));
+            field("Selector", b.pointer("/spec/selector").map(join_map));
+            let ports: Vec<(String, String)> = arr_at(b, &["spec", "ports"])
+                .iter()
+                .map(|p| {
+                    let port = int_at(p, &["port"]).unwrap_or(0);
+                    let proto = str_at(p, &["protocol"]).unwrap_or("TCP");
+                    let target = p
+                        .get("targetPort")
+                        .map(|v| {
+                            v.as_str()
+                                .map(String::from)
+                                .unwrap_or_else(|| v.to_string())
+                        })
+                        .unwrap_or_else(|| port.to_string());
+                    let mut v = format!("{port}/{proto} → {target}");
+                    if let Some(np) = int_at(p, &["nodePort"]) {
+                        v.push_str(&format!(" · node port {np}"));
+                    }
+                    (str_at(p, &["name"]).unwrap_or("").to_string(), v)
+                })
+                .collect();
+            if !ports.is_empty() {
+                sections.push(Section {
+                    title: "Ports".into(),
+                    rows: ports,
+                });
+            }
+        }
+        _ => {
+            field("API version", s(&["apiVersion"]));
+        }
+    }
+
+    field("Namespace", o.namespace.clone());
+    field("Age", o.created.map(|c| age(c, now)));
+    field(
+        "Owner",
+        Some(
+            o.owners
+                .iter()
+                .map(|w| format!("{} {}", w.kind, w.name))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+    );
+    sections.extend(conditions_section(b));
+    sections.extend(map_section("Labels", b.pointer("/metadata/labels")));
+
+    Summary {
+        status: row_status(o),
+        fields,
+        sections,
+    }
+}
+
+// ---------- YAML ----------
+
+/// The object as YAML (B6). Keys come out sorted, so `apiVersion`, `kind`, `metadata` lead.
+pub fn to_yaml(v: &Value) -> String {
+    serde_saphyr::to_string(v).unwrap_or_else(|e| format!("# could not render YAML: {e}\n"))
+}
+
+// ---------- JSON helpers ----------
+
+fn at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(v, |v, k| v.get(k))
+}
+
+fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
+    at(v, path)?.as_str()
+}
+
+fn int_at(v: &Value, path: &[&str]) -> Option<i64> {
+    at(v, path)?.as_i64()
+}
+
+fn bool_at(v: &Value, path: &[&str]) -> bool {
+    at(v, path).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn arr_at<'a>(v: &'a Value, path: &[&str]) -> &'a [Value] {
+    at(v, path)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn arr_len(v: &Value, path: &[&str]) -> usize {
+    arr_at(v, path).len()
+}
+
+fn join_map(v: &Value) -> String {
+    v.as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+/// RFC 3339 in UTC (`2026-11-02T10:00:00Z`, optional fraction) to Unix seconds.
+pub fn parse_time(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || !s.ends_with('Z') {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (hh, mm, ss) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    // Days from civil (Howard Hinnant).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn obj(v: Value, kind: &str) -> RawObject {
+        RawObject::from_json(v, kind, "v1").unwrap()
+    }
+
+    #[test]
+    fn secrets_are_refused() {
+        assert!(
+            RawObject::from_json(json!({"kind":"Secret","metadata":{"name":"x"}}), "x", "v1")
+                .is_none()
+        );
+        assert!(RawObject::from_json(json!({"metadata":{"name":"x"}}), "Secret", "v1").is_none());
+        assert!(ResType::builtin("", "v1", "Secret", "secrets", true).is_secret());
+        assert!(!ResType::pods().is_secret());
+    }
+
+    #[test]
+    fn managed_fields_are_dropped() {
+        let o = obj(
+            json!({"metadata":{"name":"a","managedFields":[{"manager":"x"}]}}),
+            "Pod",
+        );
+        assert!(o.body.pointer("/metadata/managedFields").is_none());
+        let y = o.yaml();
+        assert!(!y.contains("managedFields"));
+        assert!(y.starts_with("apiVersion: v1\nkind: Pod\nmetadata:"), "{y}");
+    }
+
+    #[test]
+    fn time_parses() {
+        assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_time("2026-11-02T10:00:00Z"), Some(1_793_613_600));
+        assert_eq!(parse_time("2026-11-02T10:00:00.123Z"), Some(1_793_613_600));
+        assert_eq!(parse_time("nope"), None);
+    }
+
+    fn pod(name: &str, owner: (&str, &str), hash: Option<&str>) -> Arc<RawObject> {
+        let mut labels = serde_json::Map::new();
+        if let Some(h) = hash {
+            labels.insert("pod-template-hash".into(), json!(h));
+        }
+        Arc::new(obj(
+            json!({"metadata":{"name":name,"namespace":"ns","labels":labels,
+                "ownerReferences":[{"kind":owner.0,"name":owner.1}]}}),
+            "Pod",
+        ))
+    }
+
+    #[test]
+    fn deployment_children_match_replicaset_exactly() {
+        let dep = obj(
+            json!({"metadata":{"name":"api","namespace":"ns"}}),
+            "Deployment",
+        );
+        let pods = vec![
+            pod("api-7f9-a", ("ReplicaSet", "api-7f9"), Some("7f9")),
+            // Another deployment named `api-v2` whose RS starts with `api-`.
+            pod("api-v2-55-b", ("ReplicaSet", "api-v2-55"), Some("55")),
+            pod("api-0", ("StatefulSet", "api"), None),
+        ];
+        let kids: Vec<&str> = children(&dep, &pods)
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(kids, ["api-7f9-a"]);
+
+        let sts = obj(
+            json!({"metadata":{"name":"api","namespace":"ns"}}),
+            "StatefulSet",
+        );
+        let kids: Vec<&str> = children(&sts, &pods)
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(kids, ["api-0"]);
+
+        let grouped = group_children("Deployment", &pods);
+        assert_eq!(grouped["ns/api"].len(), 1);
+        assert_eq!(grouped["ns/api-v2"][0].name, "api-v2-55-b");
+    }
+
+    fn pod_with(status: Value) -> RawObject {
+        obj(
+            json!({"metadata":{"name":"p"},"spec":{"containers":[{"name":"c"}]},"status":status}),
+            "Pod",
+        )
+    }
+
+    #[test]
+    fn pod_status_like_kubectl() {
+        let s = pod_status(&pod_with(json!({"phase":"Running","containerStatuses":[
+            {"name":"c","ready":true,"restartCount":0,"state":{"running":{}}}]})));
+        assert_eq!(
+            (s.status.text.as_str(), s.status.health),
+            ("Running", Health::Good)
+        );
+        assert_eq!(s.ready, "1/1");
+
+        let s = pod_status(&pod_with(json!({"phase":"Running","containerStatuses":[
+            {"name":"c","ready":false,"restartCount":7,
+             "state":{"waiting":{"reason":"CrashLoopBackOff"}},
+             "lastState":{"terminated":{"reason":"OOMKilled"}}}]})));
+        assert_eq!(
+            (s.status.text.as_str(), s.status.health),
+            ("CrashLoopBackOff", Health::Bad)
+        );
+        assert_eq!(s.restarts, 7);
+
+        let s = pod_status(&pod_with(json!({"phase":"Succeeded","containerStatuses":[
+            {"name":"c","ready":false,"state":{"terminated":{"reason":"Completed","exitCode":0}}}]})));
+        assert_eq!(
+            (s.status.text.as_str(), s.status.health),
+            ("Completed", Health::Neutral)
+        );
+
+        let s = pod_status(&pod_with(
+            json!({"phase":"Pending","initContainerStatuses":[
+            {"name":"i","state":{"waiting":{"reason":"PodInitializing"}}}]}),
+        ));
+        assert_eq!(s.status.text, "Init:0/1");
+
+        let mut p = pod_with(json!({"phase":"Running"}));
+        p.deleting = true;
+        assert_eq!(pod_status(&p).status.text, "Terminating");
+    }
+
+    #[test]
+    fn workload_status() {
+        let d = |spec: Value, st: Value| {
+            row_status(&obj(
+                json!({"metadata":{"name":"d"},"spec":spec,"status":st}),
+                "Deployment",
+            ))
+        };
+        assert_eq!(
+            d(json!({"replicas":2}), json!({"readyReplicas":2})).health,
+            Health::Good
+        );
+        assert_eq!(
+            d(json!({"replicas":2}), json!({"readyReplicas":1})).health,
+            Health::Warn
+        );
+        assert_eq!(d(json!({"replicas":2}), json!({})).health, Health::Bad);
+        assert_eq!(d(json!({"replicas":0}), json!({})).text, "Scaled to 0");
+    }
+
+    #[test]
+    fn crd_type() {
+        let t = ResType::from_crd(&json!({"spec":{"group":"example.com","scope":"Namespaced",
+            "names":{"kind":"Widget","plural":"widgets"},
+            "versions":[{"name":"v1beta1","served":true,"storage":false},
+                        {"name":"v1","served":true,"storage":true}]}}))
+        .unwrap();
+        assert_eq!((t.version.as_str(), t.namespaced), ("v1", true));
+        assert_eq!(t.api_version(), "example.com/v1");
+    }
+
+    #[test]
+    fn yaml_quotes_ambiguous_strings() {
+        let y = to_yaml(&json!({
+            "a": "true", "b": "no", "c": "1.0", "d": "0x1", "e": "~", "f": "",
+            "g": "k: v", "h": "x # y", "i": " pad", "j": "line1\nline2", "k": {}, "l": [],
+            "m": 3, "n": true, "o": null
+        }));
+        let want = r#"a: "true"
+b: "no"
+c: "1.0"
+d: "0x1"
+e: "~"
+f: ""
+g: "k: v"
+h: "x # y"
+i: " pad"
+j: |-
+  line1
+  line2
+k: {}
+l: []
+m: 3
+"n": true
+o: null
+"#;
+        assert_eq!(y, want);
+    }
+}

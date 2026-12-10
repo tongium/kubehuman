@@ -1,0 +1,1092 @@
+//! Window shell: top bar, sidebar, popovers, toast.
+
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt, AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement,
+    MouseButton, Transformation, Window, WindowControlArea, div, percentage, prelude::*, px,
+};
+use kh_core::{Kind, Namespaces};
+
+use crate::app::{
+    CopySelection, KubeHuman, OpenContextPicker, OpenNamespacePicker, Page, Popover, Refresh,
+    ShowSearch, ShowSecrets,
+};
+use crate::settings::Column;
+use crate::theme::Theme;
+use crate::ui::{self, ButtonKind};
+
+pub const TOPBAR_H: f32 = 44.;
+const BOTTOMBAR_H: f32 = 22.;
+const TRAFFIC_LIGHTS_W: f32 = 80.;
+const CONTEXT_PILL_W: f32 = 200.;
+const NAMESPACE_PILL_W: f32 = 200.;
+const PILL_GAP: f32 = 8.;
+
+impl Render for KubeHuman {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::for_appearance(window.appearance());
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(t.bg)
+            .text_color(t.text)
+            .text_size(px(13.))
+            .track_focus(&self.focus)
+            .key_context("KubeHuman")
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.request_refresh(cx)))
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+            // R17: clicking outside a value clears the selection; releasing ends a drag.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.selection.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if let Some(s) = this.selection.as_mut() {
+                        s.dragging = false;
+                    }
+                    this.end_resize();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.resizing.is_some() {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        this.drag_resize(f32::from(ev.position.x), cx);
+                    } else {
+                        this.end_resize();
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenContextPicker, w, cx| {
+                this.open_popover(Popover::Context, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenNamespacePicker, w, cx| {
+                this.open_popover(Popover::Namespace, w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ShowSecrets, w, cx| this.show_page(Page::Secrets, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowSearch, w, cx| this.focus_search(w, cx)))
+            .child(self.render_topbar(&t, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(self.render_sidebar(&t, cx))
+                    .child(self.splitter(Column::Sidebar, &t, cx))
+                    .child(self.render_main(&t, cx)),
+            )
+            .child(self.render_bottombar(&t))
+            .when_some(self.popover, |d, p| d.child(self.render_popover(p, &t, cx)))
+            .when_some(self.toast.as_ref(), |d, toast| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(BOTTOMBAR_H + 16.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px(px(14.))
+                                .py(px(8.))
+                                .rounded(px(8.))
+                                .bg(if t.dark { t.raised } else { t.text })
+                                .text_color(if t.dark { t.text } else { t.bg })
+                                .text_size(px(12.))
+                                .shadow_lg()
+                                .child(format!("✓  {}", toast.text)),
+                        ),
+                )
+            })
+    }
+}
+
+impl KubeHuman {
+    /// R15, browse B8: connection dot, plus load state and last-update time.
+    fn status_line(&self, t: &Theme) -> (gpui::Rgba, String, gpui::Rgba) {
+        let st = self.state();
+        // R15, browse B8: when the visible page's data was last updated.
+        let browse = self.browse_status();
+        let fetched_at = match &browse {
+            Some(b) => b.fetched_at,
+            None => st.and_then(|s| s.snapshot.fetched_at),
+        };
+        let updated = fetched_at
+            .map(|at| format!("Updated {}", local_time(at)))
+            .unwrap_or_default();
+        match st {
+            None => (t.faint, String::new(), t.muted),
+            Some(s) if s.error.is_some() => (t.danger, "Not connected".to_string(), t.muted),
+            Some(_) if browse.is_some() => {
+                let b = browse.as_ref().expect("checked");
+                if let Some(n) = b.first_load {
+                    (t.warn, format!("Loading… {n} objects"), t.muted)
+                } else if b.failed {
+                    (t.warn, format!("Update failed · {updated}"), t.warn)
+                } else {
+                    (t.success, updated, t.muted)
+                }
+            }
+            Some(s) if s.loading && s.incoming.is_none() => {
+                let n = s.snapshot.secrets.len()
+                    + s.snapshot.config_maps.len()
+                    + s.snapshot.workloads.len();
+                (t.warn, format!("Loading… {n} objects"), t.muted)
+            }
+            Some(s) if s.refresh_failed.is_some() => {
+                (t.warn, format!("Update failed · {updated}"), t.warn)
+            }
+            Some(_) => (t.success, updated, t.muted),
+        }
+    }
+
+    fn render_topbar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let st = self.state();
+        let (dot, _, _) = self.status_line(t);
+        let auto = crate::settings::refresh_label(self.settings.refresh_secs);
+        let auto_open = self.popover == Some(Popover::AutoRefresh);
+        // e.g. `gke_project_zone_name` → `name`; the bottom bar shows it in full.
+        let ctx_name = self
+            .context
+            .as_deref()
+            .map(short_context)
+            .unwrap_or("No context")
+            .to_string();
+        let scope_label = st.map(|s| s.scope.label()).unwrap_or_default();
+
+        div()
+            .id("topbar")
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(TOPBAR_H))
+            .pl(px(TRAFFIC_LIGHTS_W))
+            .pr(px(12.))
+            .gap(px(PILL_GAP))
+            .bg(t.sidebar)
+            .border_b_1()
+            .border_color(t.border)
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                pill(
+                    t,
+                    "ctx-pill",
+                    CONTEXT_PILL_W,
+                    self.popover == Some(Popover::Context),
+                )
+                .child(div().size(px(8.)).rounded_full().bg(dot).flex_none())
+                .child(div().flex_1().truncate().child(ctx_name))
+                .child(div().text_color(t.faint).child("▾"))
+                .tooltip(ui::tip("Switch context (⌘K)"))
+                .on_click(cx.listener(|this, _, w, cx| this.open_popover(Popover::Context, w, cx))),
+            )
+            .child(
+                pill(
+                    t,
+                    "ns-pill",
+                    NAMESPACE_PILL_W,
+                    self.popover == Some(Popover::Namespace),
+                )
+                .child(div().text_color(t.faint).text_size(px(11.)).child("ns"))
+                .child(div().flex_1().truncate().child(scope_label))
+                .child(div().text_color(t.faint).child("▾"))
+                .on_click(
+                    cx.listener(|this, _, w, cx| this.open_popover(Popover::Namespace, w, cx)),
+                ),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("auto-refresh")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if auto_open { t.accent } else { t.border_strong })
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .tooltip(ui::tip("Auto-refresh interval"))
+                    .child(div().text_color(t.faint).child("Auto"))
+                    .child(auto)
+                    .child(div().text_color(t.faint).child("▾"))
+                    .on_click(
+                        cx.listener(|this, _, w, cx| {
+                            this.open_popover(Popover::AutoRefresh, w, cx)
+                        }),
+                    ),
+            )
+            .child(self.refresh_button(t, cx))
+    }
+
+    /// The Refresh icon spins while loading and ignores clicks until done.
+    fn refresh_button(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if !self.is_refreshing() {
+            return ui::icon_button(t, "refresh", ui::Icon::Refresh, "Refresh (⌘R)")
+                .on_click(cx.listener(|this, _, _, cx| this.request_refresh(cx)))
+                .into_any_element();
+        }
+        div()
+            .id("refresh-busy")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .tooltip(ui::tip("Refreshing…"))
+            .child(
+                gpui::svg()
+                    .path(ui::Icon::Refresh.path())
+                    .size(px(15.))
+                    .text_color(t.accent)
+                    .with_animation(
+                        "refresh-spin",
+                        Animation::new(Duration::from_millis(900)).repeat(),
+                        |svg, delta| {
+                            svg.with_transformation(Transformation::rotate(percentage(delta)))
+                        },
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// A draggable column edge: zero width, with a wider hit area over the border.
+    pub(crate) fn splitter(
+        &self,
+        col: Column,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let active = self.resizing.is_some_and(|(c, _, _)| c == col);
+        let accent = t.accent;
+        div().relative().flex_none().w(px(0.)).h_full().child(
+            div()
+                .id(match col {
+                    Column::Sidebar => "split-sidebar",
+                    Column::List => "split-list",
+                    Column::Results => "split-results",
+                })
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(-3.))
+                .w(px(6.))
+                .cursor(CursorStyle::ResizeLeftRight)
+                .group("splitter")
+                // A 1px line exactly over the column's border, tinted on hover and drag.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(2.))
+                        .w(px(1.))
+                        .when(active, |d| d.bg(accent))
+                        .group_hover("splitter", move |s| s.bg(accent)),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count >= 2 {
+                            // Double-click restores the default width.
+                            let d = crate::settings::Columns::default().get(col);
+                            this.settings.columns.set(col, d);
+                            this.settings.save();
+                        } else {
+                            this.start_resize(col, f32::from(ev.position.x));
+                        }
+                        cx.notify();
+                    }),
+                ),
+        )
+    }
+
+    /// A slim status bar: the full context and cluster names, load state, last update.
+    fn render_bottombar(&self, t: &Theme) -> impl IntoElement {
+        let (dot, status, status_color) = self.status_line(t);
+        let info = self.context.as_ref().and_then(|name| {
+            self.configs
+                .as_ref()
+                .and_then(|c| c.contexts.iter().find(|x| &x.name == name))
+        });
+        div()
+            .id("bottombar")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(BOTTOMBAR_H))
+            .px(px(10.))
+            .bg(t.sidebar)
+            .border_t_1()
+            .border_color(t.border)
+            .text_size(px(11.))
+            .text_color(t.muted)
+            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(6.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.text)
+                            .child(self.context.clone().unwrap_or_else(|| "No context".into())),
+                    )
+                    .when_some(
+                        info.filter(|i| !i.cluster.is_empty() && i.cluster != i.name),
+                        |d, i| {
+                            d.child(div().flex_none().text_color(t.faint).child("cluster"))
+                                .child(div().truncate().child(i.cluster.clone()))
+                        },
+                    ),
+            )
+            .child(div().flex_none().text_color(status_color).child(status))
+    }
+
+    /// Browse B1: a search field on top, then kinds in sections.
+    fn render_sidebar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let snap = self.snapshot();
+        let count = |page: Page| -> Option<usize> {
+            match page {
+                // R16: skipped secrets aren't "0 secrets".
+                Page::Secrets => self
+                    .state()
+                    .filter(|s| !s.secrets_skipped())
+                    .map(|s| s.snapshot.secrets.len()),
+                Page::ConfigMaps => snap.map(|s| s.config_maps.len()),
+                p => p
+                    .primary()
+                    .and_then(|r| self.list_state(&r))
+                    // A count from another namespace scope would mislead.
+                    .filter(|l| {
+                        let scope = self.state().map(|s| &s.scope);
+                        (l.loaded || !l.items.is_empty())
+                            && (!p.primary().is_some_and(|r| r.namespaced)
+                                || l.scope.as_ref() == scope)
+                    })
+                    .map(|l| l.items.len()),
+            }
+        };
+        let item = |id: &'static str, icon: ui::Icon, label: &'static str, page: Page| {
+            let active = self.page == page;
+            let fg = if active { t.accent } else { t.muted };
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(9.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(if active { t.text } else { t.muted })
+                .when(active, |d| d.bg(t.selected).font_weight(FontWeight::MEDIUM))
+                .when(!active, |d| d.hover(|s| s.bg(t.hover).text_color(t.text)))
+                .child(
+                    gpui::svg()
+                        .flex_none()
+                        .path(icon.path())
+                        .size(px(15.))
+                        .text_color(fg),
+                )
+                .child(div().flex_1().truncate().child(label))
+                .when_some(count(page), |d, n| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(if active { t.accent } else { t.faint })
+                            .child(n.to_string()),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, w, cx| this.show_page(page, w, cx)))
+        };
+        let rule = || {
+            div()
+                .flex_none()
+                .h(px(1.))
+                .mx(px(8.))
+                .my(px(6.))
+                .bg(t.border)
+        };
+
+        let searching = self.page == Page::Search;
+        let has_query = !self.search_input.read(cx).text().is_empty();
+        let search_field = div()
+            .id("nav-search")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(28.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if searching { t.accent } else { t.border })
+            .bg(t.surface)
+            .text_size(px(13.))
+            .child(
+                gpui::svg()
+                    .flex_none()
+                    .path(ui::Icon::Search.path())
+                    .size(px(13.))
+                    .text_color(t.faint),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(self.search_input.clone()),
+            )
+            .map(|d| {
+                if has_query {
+                    d.child(
+                        div()
+                            .id("search-clear")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .tooltip(ui::tip("Clear (Esc)"))
+                            .child(
+                                gpui::svg()
+                                    .path(ui::Icon::Close.path())
+                                    .size(px(11.))
+                                    .text_color(t.faint),
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| this.clear_search(w, cx))),
+                    )
+                } else {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .pr(px(4.))
+                            .text_size(px(11.))
+                            .text_color(t.faint)
+                            .child("⌘F"),
+                    )
+                }
+            })
+            .tooltip(ui::tip("Search ConfigMaps, Secrets and env vars"));
+
+        let mut footer: Vec<AnyElement> = Vec::new();
+        if let Some(st) = self.state() {
+            let s = &st.snapshot;
+            if !s.no_access.is_empty() {
+                let n = s.no_access.len();
+                footer.push(
+                    div()
+                        .text_color(t.warn)
+                        .child(format!(
+                            "No access in {n} namespace{}",
+                            if n == 1 { "" } else { "s" }
+                        ))
+                        .into_any_element(),
+                );
+            }
+            for w in st.warnings.iter().take(3) {
+                footer.push(
+                    div()
+                        .text_color(t.warn)
+                        .line_clamp(2)
+                        .child(format!("⚠ {}", w.message))
+                        .into_any_element(),
+                );
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(self.settings.columns.sidebar))
+            .h_full()
+            .bg(t.sidebar)
+            .border_r_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(10.))
+                    .pt(px(10.))
+                    .pb(px(6.))
+                    .child(search_field),
+            )
+            .child(
+                div()
+                    .id("nav")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .pb(px(10.))
+                    .gap(px(1.))
+                    .child(item("nav-nodes", ui::Icon::Server, "Nodes", Page::Nodes))
+                    .child(rule())
+                    .child(item(
+                        "nav-deploy",
+                        ui::Icon::Layers,
+                        "Deployments",
+                        Page::Deployments,
+                    ))
+                    .child(item(
+                        "nav-sts",
+                        ui::Icon::Database,
+                        "StatefulSets",
+                        Page::StatefulSets,
+                    ))
+                    .child(item(
+                        "nav-cron",
+                        ui::Icon::Clock,
+                        "CronJobs",
+                        Page::CronJobs,
+                    ))
+                    .child(rule())
+                    .child(item(
+                        "nav-cm",
+                        ui::Icon::File,
+                        "ConfigMaps",
+                        Page::ConfigMaps,
+                    ))
+                    .child(item("nav-secrets", ui::Icon::Key, "Secrets", Page::Secrets))
+                    .child(rule())
+                    .child(item(
+                        "nav-svc",
+                        ui::Icon::Network,
+                        "Services",
+                        Page::Services,
+                    ))
+                    .child(rule())
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .pt(px(4.))
+                            .pb(px(4.))
+                            .child(ui::label(t, "OTHERS")),
+                    )
+                    .child(item(
+                        "nav-crd",
+                        ui::Icon::Puzzle,
+                        "Custom resources",
+                        Page::CustomResources,
+                    )),
+            )
+            .when(!footer.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap(px(6.))
+                        .p(px(14.))
+                        .text_size(px(11.))
+                        .children(footer),
+                )
+            })
+    }
+
+    fn render_main(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(e) = &self.load_error {
+            return error_card(
+                t,
+                e.kind.title(),
+                &e.message,
+                Self::error_hint(e.kind),
+                None,
+                cx,
+            );
+        }
+        if self.context.is_none() {
+            return centered_note(
+                t,
+                "No contexts found",
+                "Add a cluster to your kubeconfig (KUBECONFIG or ~/.kube/config).",
+            );
+        }
+        if let Some(st) = self.state()
+            && let Some(e) = &st.error
+        {
+            return error_card(
+                t,
+                e.kind.title(),
+                &e.message,
+                Self::error_hint(e.kind),
+                Some("retry"),
+                cx,
+            );
+        }
+        match self.page {
+            Page::Secrets => self
+                .render_store_page(Kind::Secret, t, cx)
+                .into_any_element(),
+            Page::ConfigMaps => self
+                .render_store_page(Kind::ConfigMap, t, cx)
+                .into_any_element(),
+            Page::Search => self.render_search_page(t, cx).into_any_element(),
+            _ => self.render_browse_page(t, cx),
+        }
+    }
+
+    fn render_popover(&self, p: Popover, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let left = match p {
+            Popover::Context => Some(TRAFFIC_LIGHTS_W),
+            Popover::Namespace => Some(TRAFFIC_LIGHTS_W + CONTEXT_PILL_W + PILL_GAP),
+            Popover::AutoRefresh => None,
+        };
+        let body = match p {
+            Popover::Context => self.render_context_list(t, cx).into_any_element(),
+            Popover::Namespace => self.render_namespace_list(t, cx).into_any_element(),
+            Popover::AutoRefresh => self.render_refresh_choices(t, cx).into_any_element(),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.close_popover(w, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("popover")
+                    .occlude()
+                    .absolute()
+                    .top(px(TOPBAR_H - 4.))
+                    .when_some(left, |d, l| {
+                        // Full context names can be long (gke_project_zone_name).
+                        let w = if p == Popover::Context { 520. } else { 380. };
+                        d.left(px(l)).w(px(w))
+                    })
+                    .when(left.is_none(), |d| d.right(px(12.)).w(px(180.)))
+                    .max_h(px(460.))
+                    .flex()
+                    .flex_col()
+                    .bg(t.raised)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .rounded(px(10.))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .when(left.is_some(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(40.))
+                                .px(px(12.))
+                                .border_b_1()
+                                .border_color(t.border)
+                                .child(
+                                    gpui::svg()
+                                        .flex_none()
+                                        .path(ui::Icon::Search.path())
+                                        .size(px(13.))
+                                        .text_color(t.faint),
+                                )
+                                .child(self.picker_input.clone()),
+                        )
+                    })
+                    .child(body),
+            )
+    }
+
+    fn render_refresh_choices(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.settings.refresh_secs;
+        div()
+            .flex()
+            .flex_col()
+            .p(px(6.))
+            .child(
+                div()
+                    .px(px(10.))
+                    .pt(px(4.))
+                    .pb(px(6.))
+                    .child(ui::label(t, "AUTO-REFRESH")),
+            )
+            .children(
+                crate::settings::REFRESH_CHOICES
+                    .iter()
+                    .map(|&(secs, label)| {
+                        div()
+                            .id(("refresh-every", secs as usize))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .child(
+                                div()
+                                    .w(px(12.))
+                                    .text_color(t.accent)
+                                    .child(if secs == current { "✓" } else { "" }),
+                            )
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.set_refresh_interval(secs, w, cx)
+                            }))
+                    }),
+            )
+    }
+
+    fn render_context_list(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = self.context_matches(cx);
+        let current = self.context.clone();
+        div()
+            .id("ctx-list")
+            .flex()
+            .flex_col()
+            .p(px(6.))
+            .overflow_y_scroll()
+            .when(items.is_empty(), |d| {
+                d.child(
+                    div()
+                        .p(px(12.))
+                        .text_color(t.faint)
+                        .child("No matching contexts"),
+                )
+            })
+            .children(items.into_iter().enumerate().map(|(i, c)| {
+                let active = current.as_deref() == Some(c.name.as_str());
+                let name = c.name.clone();
+                div()
+                    .id(("ctx", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(i == self.picker_index, |d| d.bg(t.hover))
+                    .hover(|s| s.bg(t.hover))
+                    .child(div().w(px(12.)).text_color(t.accent).child(if active {
+                        "✓"
+                    } else {
+                        ""
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().child(c.name.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(t.faint)
+                                    .child(c.cluster.clone()),
+                            ),
+                    )
+                    .when_some(c.namespace.clone(), |d, ns| {
+                        d.child(ui::badge(ns, t.muted, t.hover))
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.set_context(name.clone(), w, cx)),
+                    )
+            }))
+    }
+
+    fn render_namespace_list(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(st) = self.state() else {
+            return div().into_any_element();
+        };
+        let items = self.namespace_matches(cx);
+        let forbidden = st.snapshot.namespaces == Namespaces::Forbidden;
+        let unknown = st.snapshot.namespaces == Namespaces::Unknown;
+        let is_all = st.scope.is_all();
+        div()
+            .flex()
+            .flex_col()
+            .min_h(px(0.))
+            .child(
+                div()
+                    .id("ns-list")
+                    .flex()
+                    .flex_col()
+                    .p(px(6.))
+                    .max_h(px(340.))
+                    .overflow_y_scroll()
+                    .child(
+                        ns_row(t, "ns-all", is_all, "All namespaces", None).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.set_scope(kh_core::NamespaceScope::All, cx);
+                            },
+                        )),
+                    )
+                    .child(div().my(px(4.)).child(ui::divider(t)))
+                    .when(forbidden, |d| {
+                        d.child(
+                            div()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .text_size(px(12.))
+                                .text_color(t.muted)
+                                .child(
+                                    "You can't list namespaces in this cluster. \
+                                     Type a name above and press Enter to add it.",
+                                ),
+                        )
+                    })
+                    .when(unknown && items.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .text_color(t.faint)
+                                .child("Namespaces load after connecting."),
+                        )
+                    })
+                    .children(items.into_iter().enumerate().map(|(i, ns)| {
+                        let checked = !is_all && st.scope.includes(&ns);
+                        let no_access = st.snapshot.no_access.contains_key(&ns);
+                        let name = ns.clone();
+                        ns_row(t, ("ns", i), checked, ns, no_access.then_some("no access"))
+                            .when(i == self.picker_index, |d| d.bg(t.hover))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.toggle_namespace(&name, cx)),
+                            )
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.))
+                            .text_color(t.faint)
+                            .child("Saved for this context"),
+                    )
+                    .child(
+                        ui::button(t, "ns-done", "Apply", ButtonKind::Primary)
+                            .on_click(cx.listener(|this, _, w, cx| this.close_popover(w, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// Local time of a Unix timestamp: `14:32:05` today, `Dec 9 14:32` otherwise.
+fn local_time(unix: i64) -> String {
+    let tz = jiff::tz::TimeZone::system();
+    let Ok(ts) = jiff::Timestamp::from_second(unix) else {
+        return String::new();
+    };
+    let at = ts.to_zoned(tz.clone());
+    let today = jiff::Timestamp::now().to_zoned(tz).date();
+    if at.date() == today {
+        at.strftime("%H:%M:%S").to_string()
+    } else {
+        at.strftime("%b %-d %H:%M").to_string()
+    }
+}
+
+fn pill(t: &Theme, id: &'static str, width: f32, open: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .w(px(width))
+        .h(px(28.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(if open { t.accent } else { t.border_strong })
+        .bg(t.surface)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|s| s.bg(t.hover))
+}
+
+fn ns_row(
+    t: &Theme,
+    id: impl Into<gpui::ElementId>,
+    checked: bool,
+    label: impl Into<gpui::SharedString>,
+    tag: Option<&'static str>,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(t.hover))
+        .child(ui::checkbox(t, checked))
+        .child(div().flex_1().truncate().child(label.into()))
+        .when_some(tag, |d, tag| d.child(ui::badge(tag, t.warn, t.warn_soft)))
+}
+
+pub fn centered_note(t: &Theme, title: &str, body: &str) -> AnyElement {
+    div()
+        .flex()
+        .flex_1()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .p(px(24.))
+        .child(
+            div()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.muted)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .max_w(px(420.))
+                .text_size(px(12.))
+                .text_color(t.faint)
+                .text_center()
+                .child(body.to_string()),
+        )
+        .into_any_element()
+}
+
+/// R4: a readable error; the rest of the app stays usable.
+fn error_card(
+    t: &Theme,
+    title: &str,
+    message: &str,
+    hint: &str,
+    retry: Option<&'static str>,
+    cx: &mut Context<KubeHuman>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p(px(24.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .max_w(px(520.))
+                .p(px(20.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.raised)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().size(px(8.)).rounded_full().bg(t.danger))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title.to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.muted)
+                        .font_family(crate::theme::MONO)
+                        .line_clamp(8)
+                        .child(message.to_string()),
+                )
+                .child(div().text_size(px(12.)).child(hint.to_string()))
+                .when_some(retry, |d, id| {
+                    d.child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .pt(px(4.))
+                            .child(
+                                ui::button(t, id, "Try again", ButtonKind::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                            )
+                            .child(
+                                ui::button(
+                                    t,
+                                    "switch-ctx",
+                                    "Switch context",
+                                    ButtonKind::Secondary,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, w, cx| this.open_popover(Popover::Context, w, cx),
+                                )),
+                            ),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+/// The part after the last `_`, or the whole name if that part is empty.
+fn short_context(name: &str) -> &str {
+    match name.rsplit('_').next() {
+        Some(last) if !last.is_empty() => last,
+        _ => name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_context;
+
+    #[test]
+    fn short_context_keeps_last_part() {
+        assert_eq!(short_context("gke_my-proj_europe-west1_prod"), "prod");
+        assert_eq!(short_context("demo-cluster"), "demo-cluster");
+        assert_eq!(short_context("trailing_"), "trailing_");
+    }
+}

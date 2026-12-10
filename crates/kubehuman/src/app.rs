@@ -1,0 +1,991 @@
+//! App state: contexts, snapshots, selection and actions.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, Focusable, KeyBinding, Menu, MenuItem,
+    ScrollHandle, Subscription, SystemMenuType, Task, UniformListScrollHandle, Window, actions,
+};
+use kh_core::browse::ResType;
+use kh_core::text::now_unix;
+use kh_core::{
+    Kind, NamespaceScope, Namespaces, ResourceRef, SearchIn, SearchQuery, SearchResults,
+    SecretValue, Snapshot,
+};
+use kh_kube::{Backend, ErrorKind, FetchEvent, FetchRequest, KhError, KubeConfigs};
+
+use crate::browse::{BrowseOpen, CustomTypes, DetailTab, ListState};
+use crate::clipboard;
+use crate::input::{InputEvent, TextInput};
+use crate::settings::{Column, Settings};
+use zeroize::Zeroizing;
+
+actions!(
+    kubehuman,
+    [
+        Refresh,
+        OpenContextPicker,
+        OpenNamespacePicker,
+        ShowSecrets,
+        ShowSearch,
+        CopySelection,
+        About,
+        Quit
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-r", Refresh, None),
+        KeyBinding::new("cmd-k", OpenContextPicker, None),
+        KeyBinding::new("cmd-shift-n", OpenNamespacePicker, None),
+        KeyBinding::new("cmd-1", ShowSecrets, None),
+        KeyBinding::new("cmd-2", ShowSearch, None),
+        KeyBinding::new("cmd-f", ShowSearch, None),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-c", CopySelection, Some("KubeHuman")),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &About, cx| crate::about::show(cx));
+    cx.set_menus([Menu {
+        name: "kubehuman".into(),
+        items: vec![
+            MenuItem::action("About kubehuman", About),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Quit kubehuman", Quit),
+        ],
+        disabled: false,
+    }]);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Nodes,
+    Deployments,
+    StatefulSets,
+    CronJobs,
+    ConfigMaps,
+    Secrets,
+    Search,
+    Services,
+    CustomResources,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Popover {
+    Context,
+    Namespace,
+    AutoRefresh,
+}
+
+/// The resource shown in a detail pane, and which keys are revealed (R6).
+pub struct Open {
+    pub resource: ResourceRef,
+    pub revealed: HashSet<String>,
+    pub focus_key: Option<String>,
+}
+
+impl Open {
+    pub fn new(resource: ResourceRef, focus_key: Option<String>) -> Self {
+        Self {
+            resource,
+            revealed: HashSet::new(),
+            focus_key,
+        }
+    }
+}
+
+/// Everything known about one context. Cached in memory (R15).
+pub struct CtxState {
+    pub snapshot: Snapshot,
+    pub scope: NamespaceScope,
+    pub loading: bool,
+    pub complete: bool,
+    pub error: Option<KhError>,
+    pub warnings: Vec<KhError>,
+    /// Spec concern 5: the user agreed to fetch secrets across all namespaces.
+    pub secrets_all_ok: bool,
+    /// R15: a refresh of a complete snapshot fills this and swaps it in when done,
+    /// so the current data stays on screen.
+    pub incoming: Option<Snapshot>,
+    /// A refresh failed; the previous snapshot is still shown.
+    pub refresh_failed: Option<KhError>,
+    /// Unix seconds of the last fetch start, for auto-refresh.
+    pub attempted_at: i64,
+    /// Browse B7: lists loaded per kind.
+    pub lists: HashMap<ResType, ListState>,
+    pub custom_types: CustomTypes,
+}
+
+impl CtxState {
+    pub fn secrets_skipped(&self) -> bool {
+        self.scope.is_all() && !self.secrets_all_ok
+    }
+}
+
+/// Selected text inside one value (R17). Byte offsets into `text`.
+pub struct TextSelection {
+    pub field: String,
+    pub key: String,
+    pub text: Zeroizing<String>,
+    pub secret: bool,
+    pub anchor: usize,
+    pub head: usize,
+    pub dragging: bool,
+}
+
+impl TextSelection {
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+}
+
+pub struct Toast {
+    pub text: String,
+    seq: u64,
+}
+
+pub struct KubeHuman {
+    pub(crate) focus: FocusHandle,
+    pub(crate) backend: Rc<Backend>,
+    pub(crate) configs: Option<KubeConfigs>,
+    pub(crate) load_error: Option<KhError>,
+    pub(crate) settings: Settings,
+    pub(crate) context: Option<String>,
+    pub(crate) generation: u64,
+    pub(crate) states: HashMap<String, CtxState>,
+    pub(crate) page: Page,
+
+    // Browse pages.
+    pub(crate) list_seq: u64,
+    pub(crate) browse_open: Option<BrowseOpen>,
+    pub(crate) expanded: HashSet<String>,
+    pub(crate) custom_type: Option<ResType>,
+    pub(crate) detail_tab: DetailTab,
+    pub(crate) yaml_cache: RefCell<Option<crate::browse::YamlCache>>,
+
+    pub(crate) list_filter: Entity<TextInput>,
+    pub(crate) store_open: Option<Open>,
+    pub(crate) list_scroll: UniformListScrollHandle,
+
+    pub(crate) search_input: Entity<TextInput>,
+    pub(crate) include_secret_values: bool,
+    pub(crate) search_in: SearchIn,
+    /// Where Esc in the search field goes back to.
+    page_before_search: Page,
+    pub(crate) results: Arc<SearchResults>,
+    pub(crate) results_for: String,
+    search_running: bool,
+    search_pending: bool,
+    search_task: Option<Task<()>>,
+    pub(crate) search_open: Option<Open>,
+
+    pub(crate) detail_scroll: ScrollHandle,
+    pub(crate) selection: Option<TextSelection>,
+
+    pub(crate) popover: Option<Popover>,
+    /// A column edge being dragged: which, pointer x and width at the start.
+    pub(crate) resizing: Option<(Column, f32, f32)>,
+    pub(crate) picker_input: Entity<TextInput>,
+    pub(crate) picker_index: usize,
+    scope_before: Option<NamespaceScope>,
+
+    pub(crate) toast: Option<Toast>,
+    toast_seq: u64,
+    fetch_task: Option<Task<()>>,
+    _ticker: Task<()>,
+    _subs: Vec<Subscription>,
+}
+
+impl KubeHuman {
+    pub fn new(backend: Rc<Backend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let list_filter = cx.new(|cx| TextInput::new("Filter secrets", cx));
+        let search_input = cx.new(|cx| TextInput::new("Search config", cx));
+        let picker_input = cx.new(|cx| TextInput::new("Filter", cx));
+
+        let subs = vec![
+            cx.subscribe(&list_filter, |this, _, ev: &InputEvent, cx| {
+                if *ev == InputEvent::Changed {
+                    this.list_scroll
+                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&search_input, window, Self::on_search_event),
+            cx.subscribe_in(&picker_input, window, Self::on_picker_event),
+        ];
+
+        // R15: auto-refresh at the chosen interval.
+        let ticker = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this
+                    .update(cx, |this, cx| this.auto_refresh_tick(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let (configs, load_error) = match kh_kube::load_kubeconfig() {
+            Ok(c) => (Some(c), None),
+            Err(e) => (None, Some(e)),
+        };
+
+        let mut this = Self {
+            focus: cx.focus_handle(),
+            backend,
+            context: None,
+            configs,
+            load_error,
+            settings: Settings::load(),
+            generation: 0,
+            states: HashMap::new(),
+            page: Page::Secrets,
+            list_seq: 0,
+            browse_open: None,
+            expanded: HashSet::new(),
+            custom_type: None,
+            detail_tab: DetailTab::Summary,
+            yaml_cache: RefCell::new(None),
+            list_filter,
+            store_open: None,
+            list_scroll: UniformListScrollHandle::new(),
+            search_input,
+            include_secret_values: false,
+            search_in: SearchIn::All,
+            page_before_search: Page::Secrets,
+            results: Arc::new(SearchResults::default()),
+            results_for: String::new(),
+            search_running: false,
+            search_pending: false,
+            search_task: None,
+            search_open: None,
+            detail_scroll: ScrollHandle::new(),
+            selection: None,
+            popover: None,
+            resizing: None,
+            picker_input,
+            picker_index: 0,
+            scope_before: None,
+            toast: None,
+            toast_seq: 0,
+            fetch_task: None,
+            _ticker: ticker,
+            _subs: subs,
+        };
+        // R1: start on current-context.
+        if let Some(current) = this.configs.as_ref().and_then(|c| c.current.clone()) {
+            this.set_context(current, window, cx);
+        }
+        this
+    }
+
+    // ---------- context & fetching ----------
+
+    pub fn state(&self) -> Option<&CtxState> {
+        self.context.as_ref().and_then(|c| self.states.get(c))
+    }
+
+    pub(crate) fn state_mut(&mut self) -> Option<&mut CtxState> {
+        let c = self.context.clone()?;
+        self.states.get_mut(&c)
+    }
+
+    pub fn snapshot(&self) -> Option<&Snapshot> {
+        self.state().map(|s| &s.snapshot)
+    }
+
+    pub fn set_context(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover = None;
+        if self.context.as_ref() == Some(&name) {
+            return;
+        }
+        // Leaving a context drops any in-flight fetch; it's re-fetched when we come back.
+        self.fetch_task = None;
+        self.stop_lists();
+        if let Some(prev) = self.state_mut()
+            && prev.loading
+        {
+            prev.loading = false;
+            // A refresh in progress leaves the previous complete snapshot in place.
+            if prev.incoming.take().is_none() {
+                prev.complete = false;
+            }
+        }
+        // R6: values re-mask when leaving a secret.
+        self.selection = None;
+        self.store_open = None;
+        self.search_open = None;
+        self.browse_open = None;
+        self.expanded.clear();
+        self.custom_type = None;
+        self.context = Some(name.clone());
+        if !self.states.contains_key(&name) {
+            let default_ns = self
+                .configs
+                .as_ref()
+                .and_then(|c| c.contexts.iter().find(|x| x.name == name))
+                .and_then(|x| x.namespace.clone());
+            let scope = self
+                .settings
+                .scopes
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| NamespaceScope::for_context(default_ns.as_deref()));
+            self.states.insert(
+                name,
+                CtxState {
+                    snapshot: Snapshot::default(),
+                    scope,
+                    loading: false,
+                    complete: false,
+                    error: None,
+                    warnings: Vec::new(),
+                    secrets_all_ok: false,
+                    incoming: None,
+                    refresh_failed: None,
+                    attempted_at: 0,
+                    lists: HashMap::new(),
+                    custom_types: CustomTypes::NotLoaded,
+                },
+            );
+        }
+        if self.state().is_some_and(|s| !s.complete) {
+            self.refresh(cx);
+        } else {
+            self.run_search(cx);
+            self.ensure_visible(cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// R15: re-fetch the current context.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let (Some(ctx), Some(configs)) = (self.context.clone(), self.configs.clone()) else {
+            return;
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        let keep = self
+            .state()
+            .is_some_and(|s| s.complete && s.error.is_none());
+        if !keep {
+            self.selection = None;
+        }
+        let Some(st) = self.state_mut() else { return };
+        let include_secrets = !st.secrets_skipped();
+        let fresh = Snapshot {
+            namespaces: st.snapshot.namespaces.clone(),
+            ..Default::default()
+        };
+        if keep {
+            st.incoming = Some(fresh);
+        } else {
+            st.incoming = None;
+            st.snapshot = fresh;
+            st.complete = false;
+        }
+        st.loading = true;
+        st.error = None;
+        st.refresh_failed = None;
+        st.attempted_at = now_unix();
+        st.warnings.clear();
+        let req = FetchRequest {
+            context: ctx,
+            scope: st.scope.clone(),
+            include_secrets,
+        };
+        let mut rx = self.backend.fetch(&configs, req);
+        self.fetch_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(ev) = rx.next().await {
+                if this
+                    .update(cx, |this, cx| this.apply(generation, ev, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        self.run_search(cx);
+        self.refresh_visible(cx);
+        cx.notify();
+    }
+
+    /// Something is loading for the visible page (snapshot or browse lists).
+    pub fn is_refreshing(&self) -> bool {
+        self.state().is_some_and(|s| s.loading)
+            || self
+                .browse_status()
+                .is_some_and(|b| b.updating || b.first_load.is_some())
+    }
+
+    /// The Refresh icon, ⌘R and auto-refresh: ignored while a refresh runs.
+    pub fn request_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.is_refreshing() {
+            self.refresh(cx);
+        }
+    }
+
+    pub fn start_resize(&mut self, col: Column, x: f32) {
+        self.resizing = Some((col, x, self.settings.columns.get(col)));
+    }
+
+    pub fn drag_resize(&mut self, x: f32, cx: &mut Context<Self>) {
+        if let Some((col, x0, w0)) = self.resizing {
+            self.settings.columns.set(col, w0 + x - x0);
+            cx.notify();
+        }
+    }
+
+    pub fn end_resize(&mut self) {
+        if self.resizing.take().is_some() {
+            self.settings.save();
+        }
+    }
+
+    fn auto_refresh_tick(&mut self, cx: &mut Context<Self>) {
+        let every = self.settings.refresh_secs;
+        if every == 0 || self.popover.is_some() {
+            return;
+        }
+        let due = self
+            .state()
+            .is_some_and(|s| now_unix() - s.attempted_at >= every as i64);
+        if due {
+            self.request_refresh(cx);
+        }
+    }
+
+    pub fn set_refresh_interval(&mut self, secs: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.refresh_secs = secs;
+        self.settings.save();
+        self.close_popover(window, cx);
+    }
+
+    /// Results from an older request (or another context) are dropped.
+    fn apply(&mut self, generation: u64, ev: FetchEvent, cx: &mut Context<Self>) {
+        if generation != self.generation {
+            return;
+        }
+        let Some(st) = self.state_mut() else { return };
+        // First loads stream in (R12); refreshes fill `incoming` and swap when done (R15).
+        let streaming = st.incoming.is_none();
+        let target = match st.incoming.as_mut() {
+            Some(s) => s,
+            None => &mut st.snapshot,
+        };
+        let mut data_changed = false;
+        match ev {
+            FetchEvent::Namespaces(n) => target.namespaces = n,
+            FetchEvent::Secrets(v) => {
+                target.add_secrets(v);
+                data_changed = streaming;
+            }
+            FetchEvent::ConfigMaps(v) => {
+                target.add_config_maps(v);
+                data_changed = streaming;
+            }
+            FetchEvent::Workloads(v) => {
+                target.add_workloads(v);
+                data_changed = streaming;
+            }
+            FetchEvent::NoAccess { namespace, what } => target.mark_no_access(namespace, what),
+            FetchEvent::Warning(w) => st.warnings.push(w),
+            FetchEvent::Failed(e) => {
+                if streaming {
+                    st.error = Some(e);
+                } else {
+                    st.refresh_failed = Some(e);
+                }
+            }
+            FetchEvent::Done => {
+                st.loading = false;
+                if let Some(mut next) = st.incoming.take() {
+                    if st.refresh_failed.is_none() {
+                        next.fetched_at = Some(now_unix());
+                        st.snapshot = next;
+                    }
+                } else {
+                    st.complete = st.error.is_none();
+                    if st.complete {
+                        st.snapshot.fetched_at = Some(now_unix());
+                    }
+                }
+                data_changed = true;
+            }
+        }
+        if data_changed {
+            self.run_search(cx);
+        }
+        cx.notify();
+    }
+
+    // ---------- namespace scope (R13, R14) ----------
+
+    pub fn set_scope(&mut self, scope: NamespaceScope, cx: &mut Context<Self>) {
+        if let Some(st) = self.state_mut() {
+            st.scope = scope;
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_namespace(&mut self, ns: &str, cx: &mut Context<Self>) {
+        if let Some(st) = self.state_mut() {
+            st.scope.toggle(ns);
+        }
+        cx.notify();
+    }
+
+    pub fn allow_all_secrets(&mut self, cx: &mut Context<Self>) {
+        if let Some(st) = self.state_mut() {
+            st.secrets_all_ok = true;
+        }
+        self.refresh(cx);
+    }
+
+    // ---------- popovers ----------
+
+    pub fn open_popover(&mut self, p: Popover, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popover == Some(p) {
+            self.close_popover(window, cx);
+            return;
+        }
+        self.close_popover(window, cx);
+        if self.context.is_none() && p == Popover::Namespace {
+            return;
+        }
+        self.popover = Some(p);
+        self.picker_index = 0;
+        if p == Popover::AutoRefresh {
+            cx.notify();
+            return;
+        }
+        self.scope_before = self.state().map(|s| s.scope.clone());
+        let placeholder = match p {
+            Popover::Context => "Switch context…",
+            Popover::Namespace => match self.snapshot().map(|s| &s.namespaces) {
+                Some(Namespaces::Forbidden) => "Type a namespace and press Enter",
+                _ => "Filter namespaces…",
+            },
+            Popover::AutoRefresh => "",
+        };
+        self.picker_input.update(cx, |i, cx| {
+            i.set_placeholder(placeholder);
+            i.set_text("", cx);
+        });
+        window.focus(&self.picker_input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub fn close_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.popover.take() else { return };
+        if p == Popover::Namespace {
+            let before = self.scope_before.take();
+            let ctx = self.context.clone();
+            if let (Some(ctx), Some(st)) = (ctx, self.state())
+                && before.as_ref() != Some(&st.scope)
+            {
+                self.settings.scopes.insert(ctx, st.scope.clone());
+                self.settings.save();
+                self.store_open = None;
+                self.search_open = None;
+                self.refresh(cx);
+            }
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Context names matching the picker filter.
+    pub fn context_matches(&self, cx: &App) -> Vec<kh_kube::ContextInfo> {
+        let q = self.picker_input.read(cx).text().to_lowercase();
+        self.configs
+            .as_ref()
+            .map(|c| {
+                c.contexts
+                    .iter()
+                    .filter(|x| q.is_empty() || x.name.to_lowercase().contains(&q))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Namespaces shown in the picker: known ones plus any already selected.
+    pub fn namespace_matches(&self, cx: &App) -> Vec<String> {
+        let q = self.picker_input.read(cx).text().trim().to_lowercase();
+        let Some(st) = self.state() else {
+            return Vec::new();
+        };
+        let mut all: Vec<String> = match &st.snapshot.namespaces {
+            Namespaces::Known(n) => n.clone(),
+            _ => Vec::new(),
+        };
+        for ns in st.scope.namespaces() {
+            if !all.contains(&ns) {
+                all.push(ns);
+            }
+        }
+        all.sort();
+        all.into_iter()
+            .filter(|n| q.is_empty() || n.to_lowercase().contains(&q))
+            .collect()
+    }
+
+    fn on_picker_event(
+        &mut self,
+        _input: &Entity<TextInput>,
+        ev: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.popover else { return };
+        let count = match p {
+            Popover::Context => self.context_matches(cx).len(),
+            Popover::Namespace => self.namespace_matches(cx).len(),
+            Popover::AutoRefresh => return,
+        };
+        match ev {
+            InputEvent::Changed => self.picker_index = 0,
+            InputEvent::Up => self.picker_index = self.picker_index.saturating_sub(1),
+            InputEvent::Down => {
+                self.picker_index = (self.picker_index + 1).min(count.saturating_sub(1))
+            }
+            InputEvent::Cancel => self.close_popover(window, cx),
+            InputEvent::Confirm => match p {
+                Popover::Context => {
+                    if let Some(c) = self.context_matches(cx).get(self.picker_index) {
+                        self.set_context(c.name.clone(), window, cx);
+                    }
+                }
+                Popover::Namespace => {
+                    let typed = self.picker_input.read(cx).text().trim().to_string();
+                    let matches = self.namespace_matches(cx);
+                    // R14: when listing is forbidden, Enter adds the typed name.
+                    let target = if matches.contains(&typed) || matches.is_empty() {
+                        typed
+                    } else {
+                        matches.get(self.picker_index).cloned().unwrap_or(typed)
+                    };
+                    if is_dns_label(&target) {
+                        self.toggle_namespace(&target, cx);
+                        self.picker_input.update(cx, |i, cx| i.set_text("", cx));
+                    }
+                }
+                Popover::AutoRefresh => {}
+            },
+        }
+        cx.notify();
+    }
+
+    // ---------- pages, selection ----------
+
+    pub fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != page {
+            if page == Page::Search {
+                self.page_before_search = self.page;
+            }
+            // R6: leaving the page re-masks its values.
+            self.selection = None;
+            self.store_open = None;
+            self.search_open = None;
+            self.browse_open = None;
+            self.expanded.clear();
+            self.custom_type = None;
+            self.page = page;
+            let placeholder = match page {
+                Page::Secrets => "Filter secrets",
+                Page::ConfigMaps => "Filter ConfigMaps",
+                Page::CustomResources => "Filter types",
+                _ => "Filter by name",
+            };
+            self.list_filter.update(cx, |i, cx| {
+                i.set_placeholder(placeholder);
+                i.set_text("", cx);
+            });
+            self.list_scroll
+                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        }
+        match page {
+            Page::Search => window.focus(&self.search_input.focus_handle(cx), cx),
+            _ => window.focus(&self.list_filter.focus_handle(cx), cx),
+        }
+        self.ensure_visible(cx);
+        cx.notify();
+    }
+
+    pub fn open_resource(&mut self, r: ResourceRef, key: Option<String>, cx: &mut Context<Self>) {
+        self.selection = None;
+        let slot = match self.page {
+            Page::Search => &mut self.search_open,
+            _ => &mut self.store_open,
+        };
+        if let Some(open) = slot
+            && open.resource == r
+        {
+            open.focus_key = key;
+        } else {
+            // R6: a new selection starts masked.
+            *slot = Some(Open::new(r, key));
+        }
+        self.scroll_detail_to_focus();
+        cx.notify();
+    }
+
+    pub fn open(&self) -> Option<&Open> {
+        match self.page {
+            Page::Secrets | Page::ConfigMaps => self.store_open.as_ref(),
+            Page::Search => self.search_open.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn open_mut(&mut self) -> Option<&mut Open> {
+        match self.page {
+            Page::Secrets | Page::ConfigMaps => self.store_open.as_mut(),
+            Page::Search => self.search_open.as_mut(),
+            _ => None,
+        }
+    }
+
+    fn scroll_detail_to_focus(&mut self) {
+        let Some(open) = self.open() else { return };
+        let ix = open
+            .focus_key
+            .as_ref()
+            .and_then(|k| self.detail_index(&open.resource, k));
+        match ix {
+            // Child 0 of the detail pane is the header.
+            Some(i) => self.detail_scroll.scroll_to_item(i + 1),
+            None => self
+                .detail_scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.))),
+        }
+    }
+
+    fn detail_index(&self, r: &ResourceRef, key: &str) -> Option<usize> {
+        let snap = self.snapshot()?;
+        match r.kind {
+            Kind::Secret => snap.secret(r)?.data.iter().position(|(k, _)| k == key),
+            Kind::ConfigMap => snap.config_map(r)?.data.iter().position(|(k, _)| k == key),
+            _ => snap.workload(r)?.env.iter().position(|e| e.name == key),
+        }
+    }
+
+    pub fn toggle_reveal(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.selection = None;
+        if let Some(open) = self.open_mut()
+            && !open.revealed.remove(key)
+        {
+            open.revealed.insert(key.to_string());
+        }
+        cx.notify();
+    }
+
+    /// R7: copies without revealing; the toast names the key only.
+    pub fn copy_secret(&mut self, key: String, value: Arc<SecretValue>, cx: &mut Context<Self>) {
+        let token = clipboard::copy_secret(value.clipboard_text(), cx);
+        drop(value);
+        let suffix = if self.settings.clear_clipboard {
+            " · clears in 30s"
+        } else {
+            ""
+        };
+        self.show_toast(format!("Copied {key}{suffix}"), cx);
+        if self.settings.clear_clipboard {
+            cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+                cx.update(|cx| clipboard::clear_if_unchanged(token, cx));
+            })
+            .detach();
+        }
+    }
+
+    /// R17: ⌘C copies only the selected part. Secret text goes through the concealed clipboard.
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(sel) = self.selection.as_ref() else {
+            return;
+        };
+        let range = sel.range();
+        if range.is_empty() {
+            return;
+        }
+        let part = Zeroizing::new(sel.text[range].to_string());
+        let msg = format!("Copied selection from {}", sel.key);
+        if sel.secret {
+            clipboard::copy_secret(part, cx);
+        } else {
+            clipboard::copy_plain(part.to_string(), cx);
+        }
+        self.show_toast(msg, cx);
+    }
+
+    pub fn copy_text(&mut self, what: String, text: String, cx: &mut Context<Self>) {
+        clipboard::copy_plain(text, cx);
+        self.show_toast(format!("Copied {what}"), cx);
+    }
+
+    pub fn toggle_clear_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.settings.clear_clipboard = !self.settings.clear_clipboard;
+        self.settings.save();
+        cx.notify();
+    }
+
+    pub fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
+        self.toast_seq += 1;
+        let seq = self.toast_seq;
+        self.toast = Some(Toast { text, seq });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|t| t.seq == seq) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ---------- search (R9–R12) ----------
+
+    /// The sidebar search field: typing opens Search, Esc clears it and goes back.
+    fn on_search_event(
+        &mut self,
+        input: &Entity<TextInput>,
+        ev: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            InputEvent::Changed => {
+                if self.page != Page::Search && !input.read(cx).text().trim().is_empty() {
+                    self.show_page(Page::Search, window, cx);
+                }
+                self.run_search(cx);
+            }
+            InputEvent::Cancel => self.clear_search(window, cx),
+            _ => {}
+        }
+    }
+
+    /// ⌘F: focus the sidebar field; a query already typed reopens its results.
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search_input.read(cx).text().trim().is_empty() {
+            self.show_page(Page::Search, window, cx);
+        }
+        window.focus(&self.search_input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |i, cx| i.set_text("", cx));
+        if self.page == Page::Search {
+            self.show_page(self.page_before_search, window, cx);
+        }
+    }
+
+    pub fn set_search_in(&mut self, scope: SearchIn, cx: &mut Context<Self>) {
+        self.search_in = scope;
+        self.search_open = None;
+        self.run_search(cx);
+    }
+
+    pub fn toggle_secret_values(&mut self, cx: &mut Context<Self>) {
+        self.include_secret_values = !self.include_secret_values;
+        self.run_search(cx);
+    }
+
+    /// Runs the search off the UI thread. If one is running, another run follows it.
+    pub fn run_search(&mut self, cx: &mut Context<Self>) {
+        if self.search_running {
+            self.search_pending = true;
+            return;
+        }
+        let text = self.search_input.read(cx).text().to_string();
+        let Some(snap) = self.snapshot().cloned() else {
+            self.results = Arc::new(SearchResults::default());
+            return;
+        };
+        let q = SearchQuery {
+            text: text.clone(),
+            include_secret_values: self.include_secret_values,
+            scope: self.search_in,
+        };
+        self.search_running = true;
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move { kh_core::search(&snap, &q) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.results = Arc::new(results);
+                this.results_for = text;
+                this.search_running = false;
+                if std::mem::take(&mut this.search_pending) {
+                    this.run_search(cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn error_hint(kind: ErrorKind) -> &'static str {
+        match kind {
+            ErrorKind::PluginMissing => {
+                "Install the login plugin your kubeconfig uses (for GKE: gke-gcloud-auth-plugin), then refresh."
+            }
+            ErrorKind::AuthFailed => "Log in again with your cloud CLI, then refresh.",
+            ErrorKind::Unreachable => "Check your network or VPN, then refresh.",
+            ErrorKind::Forbidden => {
+                "Your account can't read this. Ask for access or pick another namespace."
+            }
+            ErrorKind::Config => "Check your kubeconfig file.",
+            ErrorKind::Other => "Try refreshing.",
+        }
+    }
+}
+
+impl Focusable for KubeHuman {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// Kubernetes namespace names are DNS labels.
+fn is_dns_label(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_dns_label;
+
+    #[test]
+    fn dns_labels() {
+        assert!(is_dns_label("kube-system"));
+        assert!(!is_dns_label("Kube"));
+        assert!(!is_dns_label("-a"));
+        assert!(!is_dns_label(""));
+    }
+}

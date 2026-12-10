@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review.
 - search config;
 - filter by namespace.
 
-Browsing resources is deferred.
+Browsing resources: [browse/spec.md](./browse/spec.md).
 
 ## Requirements
 
@@ -20,15 +20,18 @@ Browsing resources is deferred.
 
 ### Secrets
 - **R5.** List secrets with name, namespace, type, number of keys and age.
-- **R6.** Show values decoded from base64 and **masked**. The user can reveal one key or all keys. Values re-mask when the user leaves the secret.
+- **R6.** Show values decoded from base64 and **masked**. The user reveals keys one at a time. Values re-mask when the user leaves the secret.
 - **R7.** **Copy value** on each key copies the decoded value without needing to reveal it. The confirmation shows the key name only.
 - **R8.** Binary values are shown as "binary, N bytes" and are copied as base64.
+- **R17.** Shown values (revealed secrets, ConfigMap values, literal env values) can be partly selected: drag, shift-click to extend, double-click for all. ⌘C copies the selection, and secret selections use the concealed clipboard (see Design → Clipboard). Selections clear when a value re-masks or the view changes.
 
 ### Config search
 - **R9.** A case-insensitive substring search over keys and values in:
   - ConfigMaps;
   - Secret keys;
   - workload `env`/`envFrom`.
+  - It starts from the search field at the top of the sidebar. Typing opens the results, and Esc clears the field and returns to the previous page.
+  - Filter chips limit it to All (default), ConfigMaps, Secrets or Env vars.
 - **R10.** Searching secret **values** is off by default. An explicit toggle turns it on, and matches stay masked.
 - **R11.** Results are grouped by resource, with a snippet of the match. Each ConfigMap or Secret result lists the workloads that use it.
 - **R12.** Opening a result jumps to the matched key. Results stream in as they load.
@@ -38,11 +41,17 @@ Browsing resources is deferred.
 - **R14.** If listing namespaces is forbidden, the user can type namespace names. Namespaces the user can't read show as "no access".
 
 ### Freshness
-- **R15.** Data is a snapshot cached in memory per context. A **Refresh** action re-fetches it, and the snapshot's age is shown.
+- **R15.** Data is a snapshot cached in memory per context. A **Refresh** action re-fetches it, and the time of the last update is shown.
+  - Auto-refresh: Off (default), 15s, 30s, 1m or 5m, saved in settings.
+  - A refresh keeps the current snapshot on screen and swaps in the new one when it's complete. If it fails, the old snapshot stays and "Update failed" is shown.
+  - While a refresh runs, the Refresh icon spins and further refreshes (click, ⌘R, auto) are ignored. No "Updating…" text.
+
+### Safety
+- **R16.** When the scope is all namespaces, secrets aren't fetched until the user confirms ("Load all secrets"). Other kinds load as usual. Resolves concern 5.
 
 ## Design
 - **Stack:**
-  - Rust and [GPUI](https://gpui.rs/), pinned to an exact version or git revision;
+  - Rust and [GPUI](https://gpui.rs/) `=0.3.0` from crates.io, with `gpui_platform` feature `runtime_shaders` (no Xcode Metal toolchain needed). No component library: `gpui-component` targets a different GPUI fork. The text input is adapted from GPUI's `input` example;
   - `kube` and `k8s-openapi`;
   - `secrecy`/`zeroize` for in-memory secret values.
 - **Crates:**
@@ -60,14 +69,18 @@ Browsing resources is deferred.
   - At startup the app reads `PATH` from the user's login shell, so cloud login plugins can be found when the app is opened from Finder.
 - **Fetching:**
   - Only `list` and `get`, paginated, with up to 8 requests at once.
+  - Kinds: Namespaces (also the connection check), Secrets, ConfigMaps, Deployments, StatefulSets, DaemonSets, CronJobs, and Jobs not owned by a CronJob. Pods are skipped (large, and covered by their owners).
+  - Workload usage comes from `env[].valueFrom`, `envFrom` and `configMap`/`secret`/`projected` volumes, matched within the same namespace.
   - A 403 on a cluster-wide list falls back to listing per namespace.
   - Secret values are wrapped in `secrecy` types as soon as they arrive.
 - **Search:** an in-memory index built from the snapshot, plus a map from each ConfigMap/Secret to the workloads that use it.
 - **Clipboard:**
   - Copying uses GPUI's clipboard API.
-  - On macOS, copied values get the concealed-type marker so clipboard managers can skip them.
-  - An optional auto-clear after 30s is available.
-- **Persistence:** only a settings file, holding the namespace filter per context. It never holds values. `tracing` logs never include values.
+  - On macOS, copied values get the concealed-type marker so clipboard managers can skip them. This is written with AppKit directly, since GPUI's clipboard can't set it.
+  - An optional auto-clear after 30s is available. **Off by default** (resolves concern 4). It only clears if nothing else was copied since.
+- **Persistence:** only a settings file (`~/Library/Application Support/kubehuman/settings.json`), holding the namespace filter per context, the auto-clear toggle and the auto-refresh interval. It never holds values. `tracing` logs never include values.
+- **Errors (R4):** exec-plugin failures show only the command name, exit status and stderr, never stdout (it carries the token).
+- **UI:** top bar (context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, auto-refresh interval, Refresh icon); slim bottom bar (full context and cluster names, load state, last-update time); sidebar (search field, then kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. App menu: About kubehuman (native panel with the version), Services, Quit. Light and dark follow the system. Keys: ⌘K context, ⇧⌘N namespaces, ⌘1 Secrets, ⌘2/⌘F search field, ⌘R refresh.
 
 ## How each constraint is met
 | Constraint | How |
@@ -86,11 +99,12 @@ Browsing resources is deferred.
 | Multi-cluster search | Not in v1. Carried forward. |
 | Pod logs | Out of scope for v1. |
 | Live updates | Snapshot plus Refresh (R15). Watching for live updates is carried forward. |
-| Browse resources | Carried forward to a later spec. |
+| Browse resources | [browse/spec.md](./browse/spec.md). |
 
 ## Areas of concern
 1. **GPUI is pre-1.0 and changes often:** pin a version and keep GPUI code inside the `kubehuman` crate.
-2. **Platforms:** macOS first, then Linux? *Needs a decision.*
+2. **Platforms:** macOS first, then Linux? *Needs a decision.* Built and tested on macOS only.
 3. **Exec-plugin login:** test against EKS, GKE and OIDC clusters.
-4. **Clipboard leaks a copied secret:** should auto-clear be on by default? *Needs a decision.*
-5. **Cluster-wide `list secrets`:** it uses memory, and it may set off audit alerts. Warn the user before an all-namespaces secret fetch.
+4. **Clipboard leaks a copied secret:** auto-clear is off by default, as a toggle in the secret view. *Product owner to confirm.*
+5. **Cluster-wide `list secrets`:** it uses memory, and it may set off audit alerts. Handled by R16.
+6. **Residual plaintext:** the HTTP response body and JSON decoding briefly hold secret bytes before they're wrapped, and revealed text is copied into the UI's text layout and its event handlers. These copies aren't zeroized. The R17 selection buffer is zeroized on drop.

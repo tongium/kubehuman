@@ -1,0 +1,310 @@
+//! Dev only (`--features screenshot`): drives the UI through a few states and
+//! saves a PNG of each to `$KH_SHOT_DIR`. Point it at a mock cluster, never a real one.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::{AsyncApp, WindowHandle};
+use kh_core::{Kind, ResourceRef};
+
+use kh_core::browse::ResType;
+
+use crate::app::{KubeHuman, Page, Popover};
+use crate::browse::{CustomTypes, DetailTab};
+
+pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let Some(dir) = std::env::var_os("KH_SHOT_DIR").map(PathBuf::from) else {
+        return Ok(());
+    };
+    let exec = cx.background_executor().clone();
+    let wait = |ms| exec.timer(Duration::from_millis(ms));
+    wait(2500).await;
+    let shot = |name: &str, cx: &mut AsyncApp| -> anyhow::Result<()> {
+        let img = handle.update(cx, |_, window, _| window.render_to_image())??;
+        img.save(dir.join(format!("{name}.png")))?;
+        Ok(())
+    };
+    shot("1-secrets", cx)?;
+
+    // Browse spec: each page, expanded children, Summary and YAML.
+    let open = |page: Page, res: ResType, key: &'static str, expand: Option<&'static str>| {
+        move |v: &mut KubeHuman, w: &mut gpui::Window, cx: &mut gpui::Context<KubeHuman>| {
+            v.show_page(page, w, cx);
+            if let Some(k) = expand {
+                v.expanded.insert(k.into());
+            }
+            v.open_object(res.clone(), key.into(), cx);
+        }
+    };
+    handle.update(cx, |v, w, cx| v.show_page(Page::Nodes, w, cx))?;
+    wait(1200).await;
+    handle.update(cx, open(Page::Nodes, ResType::nodes(), "/node-b", None))?;
+    wait(300).await;
+    shot("b1-nodes", cx)?;
+    handle.update(cx, |v, w, cx| v.show_page(Page::Deployments, w, cx))?;
+    wait(1200).await;
+    handle.update(
+        cx,
+        open(
+            Page::Deployments,
+            ResType::pods(),
+            "payments/payments-api-7f9c6-xk2lp",
+            Some("payments/payments-api"),
+        ),
+    )?;
+    wait(300).await;
+    shot("b2-deployments", cx)?;
+    // Drag the list edge 150pt right, then show the YAML tab (syntax colours).
+    let w = handle.update(cx, |v, _, cx| {
+        let w = v.settings.columns.list;
+        v.start_resize(crate::settings::Column::List, 500.);
+        v.drag_resize(650., cx);
+        w
+    })?;
+    wait(200).await;
+    shot("b2c-dragging", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.end_resize();
+        anyhow::ensure!(
+            v.settings.columns.list == w + 150.,
+            "list column should widen"
+        );
+        v.set_detail_tab(DetailTab::Yaml, cx);
+        Ok(())
+    })??;
+    wait(300).await;
+    shot("b3-yaml", cx)?;
+    // A second refresh while one runs is ignored; the icon spins meanwhile.
+    handle.update(cx, |v, _, cx| {
+        v.request_refresh(cx);
+        anyhow::ensure!(v.is_refreshing(), "refresh should be running");
+        let generation = v.generation;
+        v.request_refresh(cx);
+        anyhow::ensure!(
+            v.generation == generation,
+            "duplicate refresh should be ignored"
+        );
+        Ok(())
+    })??;
+    wait(150).await;
+    shot("b3a-refreshing", cx)?;
+    wait(1500).await;
+    handle.update(cx, |v, _, cx| {
+        let d = crate::settings::Columns::default().list;
+        v.settings.columns.set(crate::settings::Column::List, d);
+        cx.notify();
+    })?;
+    // A selection whose text no longer matches (e.g. after a refresh) must not be applied.
+    handle.update(cx, |v, _, cx| {
+        v.selection = Some(crate::app::TextSelection {
+            field: "yaml/Pod/payments/payments-api-7f9c6-xk2lp".into(),
+            key: "YAML".into(),
+            text: zeroize::Zeroizing::new("old text".repeat(2000)),
+            secret: false,
+            anchor: 0,
+            head: 15_999,
+            dragging: false,
+        });
+        cx.notify();
+    })?;
+    wait(300).await;
+    shot("b3b-stale-selection", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.selection = None;
+        cx.notify();
+    })?;
+    handle.update(cx, |v, _, cx| v.set_detail_tab(DetailTab::Summary, cx))?;
+    handle.update(cx, |v, w, cx| v.show_page(Page::StatefulSets, w, cx))?;
+    wait(1200).await;
+    handle.update(
+        cx,
+        open(
+            Page::StatefulSets,
+            ResType::stateful_sets(),
+            "payments/ledger",
+            Some("payments/ledger"),
+        ),
+    )?;
+    wait(300).await;
+    shot("b4-statefulsets", cx)?;
+    handle.update(cx, |v, w, cx| v.show_page(Page::CronJobs, w, cx))?;
+    wait(1200).await;
+    handle.update(
+        cx,
+        open(
+            Page::CronJobs,
+            ResType::jobs(),
+            "payments/nightly-report-29401",
+            Some("payments/nightly-report"),
+        ),
+    )?;
+    wait(300).await;
+    shot("b5-cronjobs", cx)?;
+    handle.update(cx, |v, w, cx| v.show_page(Page::Services, w, cx))?;
+    wait(1200).await;
+    handle.update(
+        cx,
+        open(
+            Page::Services,
+            ResType::services(),
+            "payments/payments-api",
+            None,
+        ),
+    )?;
+    wait(300).await;
+    shot("b6-services", cx)?;
+    handle.update(cx, |v, w, cx| {
+        v.show_page(Page::ConfigMaps, w, cx);
+        v.open_resource(
+            ResourceRef::new(Kind::ConfigMap, "payments", "app-config"),
+            None,
+            cx,
+        );
+    })?;
+    wait(400).await;
+    shot("b7-configmaps", cx)?;
+    handle.update(cx, |v, w, cx| v.show_page(Page::CustomResources, w, cx))?;
+    wait(1200).await;
+    shot("b8-crd-types", cx)?;
+    let widget = handle.update(cx, |v, _, _| match v.state().map(|s| &s.custom_types) {
+        Some(CustomTypes::Loaded(t, _)) => t.first().cloned(),
+        _ => None,
+    })?;
+    if let Some(widget) = widget {
+        handle.update(cx, |v, _, cx| v.set_custom_type(Some(widget.clone()), cx))?;
+        wait(1200).await;
+        handle.update(cx, |v, _, cx| {
+            v.open_object(widget, "payments/blue-widget".into(), cx)
+        })?;
+        wait(300).await;
+        shot("b8b-crd-objects", cx)?;
+    } else {
+        eprintln!("no custom types loaded");
+    }
+    handle.update(cx, |v, w, cx| v.show_page(Page::Secrets, w, cx))?;
+
+    handle.update(cx, |v, _, cx| {
+        let r = ResourceRef::new(Kind::Secret, "payments", "db-credentials");
+        v.open_resource(r, None, cx);
+        v.toggle_reveal("DB_USER", cx);
+    })?;
+    wait(600).await;
+    shot("2-secret-detail", cx)?;
+
+    // Copy a binary value: the clipboard should hold its base64 (R8).
+    handle.update(cx, |v, _, cx| {
+        let r = ResourceRef::new(Kind::Secret, "payments", "tls-cert");
+        let value = v
+            .snapshot()
+            .and_then(|s| s.secret(&r).cloned())
+            .and_then(|s| {
+                s.data
+                    .iter()
+                    .find(|(k, _)| k == "tls.key")
+                    .map(|(_, v)| v.clone())
+            });
+        if let Some(value) = value {
+            v.copy_secret("tls.key".into(), value, cx);
+        }
+    })?;
+    wait(300).await;
+
+    // Typing in the sidebar field from another page opens Search.
+    handle.update(cx, |v, w, cx| {
+        v.show_page(Page::ConfigMaps, w, cx);
+        v.search_input
+            .update(cx, |i, cx| i.set_text("postgres", cx));
+    })?;
+    wait(800).await;
+    handle.update(cx, |v, _, cx| {
+        let r = ResourceRef::new(Kind::Deployment, "payments", "payments-api");
+        v.open_resource(r, Some("DB_HOST".into()), cx);
+    })?;
+    wait(600).await;
+    shot("3-search", cx)?;
+    handle.update(cx, |v, _, cx| v.set_search_in(kh_core::SearchIn::Env, cx))?;
+    wait(600).await;
+    shot("3a-search-env", cx)?;
+    handle.update(cx, |v, _, cx| v.set_search_in(kh_core::SearchIn::All, cx))?;
+    wait(600).await;
+
+    // R17: a selection inside a ConfigMap value, then ⌘C.
+    handle.update(cx, |v, _, cx| {
+        let r = ResourceRef::new(Kind::ConfigMap, "payments", "app-config");
+        v.open_resource(r, Some("DB_HOST".into()), cx);
+        let text = "postgres.payments.svc".to_string();
+        v.selection = Some(crate::app::TextSelection {
+            field: "configmap/payments/app-config/DB_HOST".into(),
+            key: "DB_HOST".into(),
+            text: zeroize::Zeroizing::new(text),
+            secret: false,
+            anchor: 0,
+            head: 8,
+            dragging: false,
+        });
+        v.copy_selection(cx);
+        cx.notify();
+    })?;
+    wait(400).await;
+    shot("3b-selection", cx)?;
+
+    handle.update(cx, |v, _, cx| {
+        v.toggle_secret_values(cx);
+        v.search_input.update(cx, |i, cx| i.set_text("fake", cx));
+    })?;
+    wait(800).await;
+    shot("4-search-secret-values", cx)?;
+    // Esc in the search field clears it and returns to the page before Search.
+    handle.update(cx, |v, w, cx| {
+        v.toggle_secret_values(cx);
+        v.clear_search(w, cx);
+        anyhow::ensure!(
+            v.page == Page::ConfigMaps,
+            "Esc should return to ConfigMaps"
+        );
+        Ok(())
+    })??;
+    wait(300).await;
+    shot("4b-search-cleared", cx)?;
+
+    handle.update(cx, |v, w, cx| v.open_popover(Popover::Context, w, cx))?;
+    wait(500).await;
+    shot("5-context-picker", cx)?;
+
+    handle.update(cx, |v, w, cx| {
+        v.close_popover(w, cx);
+        v.open_popover(Popover::Namespace, w, cx);
+    })?;
+    wait(500).await;
+    shot("6-namespace-picker", cx)?;
+
+    handle.update(cx, |v, w, cx| {
+        v.close_popover(w, cx);
+        v.set_context("offline-cluster".into(), w, cx);
+    })?;
+    wait(2500).await;
+    shot("7-unreachable", cx)?;
+
+    handle.update(cx, |v, w, cx| v.set_context("needs-plugin".into(), w, cx))?;
+    wait(2500).await;
+    shot("8-plugin-missing", cx)?;
+
+    handle.update(cx, |v, w, cx| {
+        v.set_context("demo-cluster".into(), w, cx);
+        v.set_scope(kh_core::NamespaceScope::All, cx);
+        v.show_page(Page::Secrets, w, cx);
+        v.refresh(cx);
+    })?;
+    wait(1500).await;
+    shot("9-all-namespaces", cx)?;
+
+    handle.update(cx, |v, w, cx| {
+        v.show_page(Page::Deployments, w, cx);
+        v.expanded.insert("payments/payments-api".into());
+    })?;
+    wait(1500).await;
+    shot("b9-all-ns-deployments", cx)?;
+
+    cx.update(|cx| cx.quit());
+    Ok(())
+}

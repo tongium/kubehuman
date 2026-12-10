@@ -1,0 +1,1217 @@
+//! Secrets page (R5–R8), Search page (R9–R12) and the shared detail pane.
+
+use gpui::{
+    AnyElement, Context, CursorStyle, Div, FontWeight, HighlightStyle, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, StyledText, TextLayout, Window, div, prelude::*,
+    px, uniform_list,
+};
+use kh_core::search::describe_source;
+use kh_core::text::{age, find_ci, now_unix};
+use kh_core::value::binary_label;
+use kh_core::{ConfigValue, EnvSource, HitValue, Kind, ResourceRef, SearchIn};
+
+use crate::app::{KubeHuman, TextSelection};
+use crate::settings::Column;
+use crate::theme::{MONO, Theme};
+use crate::ui::{self, ButtonKind};
+use crate::view::centered_note;
+use zeroize::Zeroizing;
+
+const ROW_H: f32 = 54.;
+
+#[derive(Clone)]
+pub(crate) struct StoreItem {
+    pub r: ResourceRef,
+    pub name: String,
+    pub meta: String,
+}
+
+impl KubeHuman {
+    /// R5, B4: Secrets or ConfigMaps from the snapshot, filtered by name.
+    pub(crate) fn store_items(&self, kind: Kind, cx: &gpui::App) -> Vec<StoreItem> {
+        let q = self.list_filter.read(cx).text().trim().to_string();
+        let Some(st) = self.state() else {
+            return Vec::new();
+        };
+        let multi_ns = st.scope.is_all() || st.scope.namespaces().len() > 1;
+        let now = now_unix();
+        let ns = |n: &str| {
+            if multi_ns {
+                format!("{n} · ")
+            } else {
+                String::new()
+            }
+        };
+        let ago = |c: Option<i64>| c.map(|c| format!(" · {}", age(c, now))).unwrap_or_default();
+        let keep = |name: &str| q.is_empty() || find_ci(name, &q).is_some();
+        let snap = &st.snapshot;
+        match kind {
+            Kind::Secret => snap
+                .secrets
+                .iter()
+                .filter(|x| keep(&x.name))
+                .map(|s| StoreItem {
+                    r: s.reference(),
+                    name: s.name.clone(),
+                    meta: format!(
+                        "{}{} · {}{}",
+                        ns(&s.namespace),
+                        short_type(&s.type_),
+                        keys_label(s.data.len()),
+                        ago(s.created)
+                    ),
+                })
+                .collect(),
+            _ => snap
+                .config_maps
+                .iter()
+                .filter(|x| keep(&x.name))
+                .map(|c| StoreItem {
+                    r: c.reference(),
+                    name: c.name.clone(),
+                    meta: format!(
+                        "{}{}{}",
+                        ns(&c.namespace),
+                        keys_label(c.data.len()),
+                        ago(c.created)
+                    ),
+                })
+                .collect(),
+        }
+    }
+
+    // ---------- Secrets page ----------
+
+    pub(crate) fn render_store_page(
+        &self,
+        kind: Kind,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let st = self.state();
+        let count = self.store_items(kind, cx).len();
+        let loading = st.is_some_and(|s| s.loading && s.incoming.is_none());
+        let skipped = kind == Kind::Secret && st.is_some_and(|s| s.secrets_skipped());
+        let what = if kind == Kind::Secret {
+            "secrets"
+        } else {
+            "configmaps"
+        };
+        let no_access: Vec<String> = st
+            .map(|s| {
+                s.snapshot
+                    .no_access
+                    .iter()
+                    .filter(|(_, w)| w.contains(what))
+                    .map(|(ns, _)| {
+                        if ns == "*" {
+                            "all namespaces".into()
+                        } else {
+                            ns.clone()
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selected = self.store_open.as_ref().map(|o| o.resource.clone());
+
+        let list = uniform_list(
+            "secret-list",
+            count,
+            cx.processor(
+                move |this, range: std::ops::Range<usize>, window: &mut Window, cx| {
+                    let t = Theme::for_appearance(window.appearance());
+                    let items = this.store_items(kind, cx);
+                    range
+                        .filter_map(|i| items.get(i).cloned().map(|s| (i, s)))
+                        .map(|(i, s)| {
+                            let r = s.r.clone();
+                            let active = this.store_open.as_ref().is_some_and(|o| o.resource == r);
+                            let meta = s.meta.clone();
+                            div()
+                                .id(("secret", i))
+                                .w_full()
+                                .h(px(ROW_H))
+                                .px(px(14.))
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap(px(2.))
+                                .cursor_pointer()
+                                .border_l_2()
+                                .border_color(if active {
+                                    t.accent
+                                } else {
+                                    gpui::transparent_black().into()
+                                })
+                                .when(active, |d| d.bg(t.selected))
+                                .when(!active, |d| d.hover(|s| s.bg(t.hover)))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(s.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(t.faint)
+                                        .child(meta),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_resource(r.clone(), None, cx)
+                                }))
+                        })
+                        .collect::<Vec<_>>()
+                },
+            ),
+        )
+        .track_scroll(&self.list_scroll)
+        .flex_1();
+
+        let list_body: AnyElement = if count == 0 {
+            let secret = kind == Kind::Secret;
+            let (title, body) = if loading {
+                (
+                    if secret {
+                        "Loading secrets…"
+                    } else {
+                        "Loading ConfigMaps…"
+                    },
+                    "Results appear as they arrive.",
+                )
+            } else if skipped {
+                ("", "")
+            } else if !self.list_filter.read(cx).text().is_empty() {
+                ("No matches", "No name contains that text.")
+            } else if secret {
+                (
+                    "No secrets",
+                    "There are no secrets you can read in this scope.",
+                )
+            } else {
+                (
+                    "No ConfigMaps",
+                    "There are no ConfigMaps you can read in this scope.",
+                )
+            };
+            if title.is_empty() {
+                div().flex_1().into_any_element()
+            } else {
+                centered_note(t, title, body)
+            }
+        } else {
+            list.into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(self.settings.columns.list))
+                    .h_full()
+                    .border_r_1()
+                    .border_color(t.border)
+                    .child(
+                        div()
+                            .p(px(10.))
+                            .border_b_1()
+                            .border_color(t.border)
+                            .child(search_box(
+                                t,
+                                self.list_filter.clone().into_any_element(),
+                                30.,
+                            )),
+                    )
+                    .when(skipped, |d| {
+                        d.child(
+                            div()
+                                .m(px(10.))
+                                .p(px(12.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .rounded(px(8.))
+                                .bg(t.warn_soft)
+                                .text_size(px(12.))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.warn)
+                                        .child("Secrets not loaded for all namespaces"),
+                                )
+                                .child(div().text_color(t.muted).child(
+                                    "Reading every secret in the cluster uses memory and may \
+                                     trigger audit alerts. Pick namespaces, or load them all.",
+                                ))
+                                .child(
+                                    div().flex().child(
+                                        ui::button(
+                                            t,
+                                            "load-all-secrets",
+                                            "Load all secrets",
+                                            ButtonKind::Secondary,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.allow_all_secrets(cx)
+                                            }),
+                                        ),
+                                    ),
+                                ),
+                        )
+                    })
+                    .when(!no_access.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .px(px(14.))
+                                .py(px(8.))
+                                .text_size(px(11.))
+                                .text_color(t.warn)
+                                .border_b_1()
+                                .border_color(t.border)
+                                .child(format!("No access to {what} in: {}", no_access.join(", "))),
+                        )
+                    })
+                    .child(list_body)
+                    .child(
+                        div()
+                            .px(px(14.))
+                            .py(px(6.))
+                            .border_t_1()
+                            .border_color(t.border)
+                            .text_size(px(11.))
+                            .text_color(t.faint)
+                            .child(match (kind, count) {
+                                (Kind::Secret, 1) => "1 secret".to_string(),
+                                (Kind::Secret, n) => format!("{n} secrets"),
+                                (_, 1) => "1 ConfigMap".to_string(),
+                                (_, n) => format!("{n} ConfigMaps"),
+                            }),
+                    ),
+            )
+            .child(self.splitter(Column::List, t, cx))
+            .child(match (selected, kind) {
+                (Some(_), _) => self.render_detail(t, cx),
+                (None, Kind::Secret) => centered_note(
+                    t,
+                    "Select a secret",
+                    "Values are masked until you reveal them. Copy works without revealing.",
+                ),
+                (None, _) => centered_note(
+                    t,
+                    "Select a ConfigMap",
+                    "Its keys, values and the workloads that use it show here.",
+                ),
+            })
+    }
+
+    // ---------- Search page ----------
+
+    pub(crate) fn render_search_page(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.search_input.read(cx).text().trim().to_string();
+        let results = self.results.clone();
+        let st = self.state();
+        let loading = st.is_some_and(|s| s.loading);
+        let skipped = st.is_some_and(|s| s.secrets_skipped())
+            && matches!(self.search_in, SearchIn::All | SearchIn::Secrets);
+        let summary = if query.is_empty() {
+            String::new()
+        } else {
+            let groups = results.groups.len();
+            format!(
+                "{} match{} in {} resource{}{}{}",
+                results.hit_count(),
+                if results.hit_count() == 1 { "" } else { "es" },
+                groups,
+                if groups == 1 { "" } else { "s" },
+                if results.truncated {
+                    " (first 500 shown)"
+                } else {
+                    ""
+                },
+                if loading { " · still loading…" } else { "" },
+            )
+        };
+        let selected = self.search_open.as_ref().map(|o| o.resource.clone());
+
+        let body: AnyElement = if query.is_empty() {
+            centered_note(
+                t,
+                "Find where a value is set and who uses it",
+                "Type in the sidebar search field (⌘F). It searches ConfigMaps, Secret keys and env vars. \
+                 Try a hostname, a key like DB_PASSWORD, or a ConfigMap name.",
+            )
+        } else if results.groups.is_empty() && self.results_for.trim() == query {
+            centered_note(
+                t,
+                "No matches",
+                if loading {
+                    "Still loading. Results stream in as data arrives."
+                } else {
+                    "Nothing matches. Try All, another namespace, or Secret values."
+                },
+            )
+        } else {
+            div()
+                .id("results")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .overflow_y_scroll()
+                .children(results.groups.iter().enumerate().map(|(gi, g)| {
+                    let active = selected.as_ref() == Some(&g.resource);
+                    let r = g.resource.clone();
+                    div()
+                        .id(("group", gi))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .px(px(16.))
+                        .py(px(12.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .when(active, |d| d.bg(t.selected))
+                        .child(
+                            div()
+                                .id(("group-head", gi))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .cursor_pointer()
+                                .child(ui::kind_badge(t, g.resource.kind))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(g.resource.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(t.faint)
+                                        .child(g.resource.namespace.clone()),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_resource(r.clone(), None, cx)
+                                })),
+                        )
+                        .children(g.hits.iter().enumerate().map(|(hi, h)| {
+                            let r = g.resource.clone();
+                            let key = h.jump_key.clone();
+                            div()
+                                .id(("hit", gi * 10_000 + hi))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.hover))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(220.))
+                                        .truncate()
+                                        .font_family(MONO)
+                                        .text_size(px(12.))
+                                        .child(ui::highlighted(
+                                            t,
+                                            h.key.clone(),
+                                            h.key_match.clone().into_iter().collect(),
+                                        )),
+                                )
+                                .child(div().text_color(t.faint).child("="))
+                                .child(hit_value(t, &h.value, h.value_matched))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_resource(r.clone(), Some(key.clone()), cx)
+                                }))
+                        }))
+                        .when(!g.used_by.is_empty(), |d| {
+                            d.child(used_by_row(t, ("used", gi), &g.used_by, cx))
+                        })
+                }))
+                .into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(ui::label(t, "SEARCH IN"))
+                    .children(SearchIn::ALL.into_iter().map(|scope| {
+                        let on = self.search_in == scope;
+                        div()
+                            .id(scope.label())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(px(24.))
+                            .px(px(10.))
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(if on { t.accent } else { t.border_strong })
+                            .when(on, |d| d.bg(t.accent_soft).text_color(t.accent))
+                            .when(!on, |d| d.text_color(t.muted).hover(|s| s.bg(t.hover)))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(scope.label())
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set_search_in(scope, cx)),
+                            )
+                    }))
+                    .child(div().flex_1())
+                    .when(
+                        matches!(self.search_in, SearchIn::All | SearchIn::Secrets),
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("toggle-secret-values")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .h(px(24.))
+                                    .px(px(10.))
+                                    .rounded(px(12.))
+                                    .border_1()
+                                    .border_color(if self.include_secret_values {
+                                        t.warn
+                                    } else {
+                                        t.border_strong
+                                    })
+                                    .when(self.include_secret_values, |d| {
+                                        d.bg(t.warn_soft).text_color(t.warn)
+                                    })
+                                    .when(!self.include_secret_values, |d| {
+                                        d.text_color(t.muted).hover(|s| s.bg(t.hover))
+                                    })
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .child(ui::checkbox(t, self.include_secret_values))
+                                    .child("Secret values")
+                                    .tooltip(ui::tip(
+                                        "Off by default. Matching values stay masked.",
+                                    ))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_secret_values(cx)),
+                                    ),
+                            )
+                        },
+                    ),
+            )
+            .when(!summary.is_empty() || skipped, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(12.))
+                        .px(px(16.))
+                        .py(px(6.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .text_size(px(11.))
+                        .text_color(t.faint)
+                        .child(summary)
+                        .when(skipped, |d| {
+                            d.child(
+                                div()
+                                    .text_color(t.warn)
+                                    .child("Secrets not loaded for all namespaces"),
+                            )
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .w(px(self.settings.columns.results))
+                            .h_full()
+                            .border_r_1()
+                            .border_color(t.border)
+                            .child(body),
+                    )
+                    .child(self.splitter(Column::Results, t, cx))
+                    .child(match selected {
+                        Some(_) => self.render_detail(t, cx),
+                        None => centered_note(t, "", "Pick a result to see the full resource."),
+                    }),
+            )
+    }
+
+    // ---------- Detail pane ----------
+
+    pub(crate) fn render_detail(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (Some(open), Some(snap)) = (self.open(), self.snapshot()) else {
+            return div().into_any_element();
+        };
+        let r = open.resource.clone();
+        let now = now_unix();
+        let usage = snap.usage();
+        let used_by = usage.used_by(&r).to_vec();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut meta: Vec<String> = vec![r.namespace.clone()];
+        let mut extra: Option<AnyElement> = None;
+
+        match r.kind {
+            Kind::Secret => {
+                let Some(s) = snap.secret(&r) else {
+                    return centered_note(t, "Not in snapshot", "Refresh to load it again.");
+                };
+                meta.push(s.type_.clone());
+                meta.push(keys_label(s.data.len()));
+                if let Some(c) = s.created {
+                    meta.push(format!("{} old", age(c, now)));
+                }
+                for (i, (key, value)) in s.data.iter().enumerate() {
+                    let revealed = open.revealed.contains(key);
+                    let focused = open.focus_key.as_deref() == Some(key.as_str());
+                    let value_el: AnyElement = if value.is_binary() {
+                        ui::badge(binary_label(value.len()), t.muted, t.hover).into_any_element()
+                    } else if revealed {
+                        let text = value.revealed_text();
+                        self.selectable(
+                            t,
+                            ("val", i),
+                            field_id(&r, key),
+                            key,
+                            text.as_str().to_string(),
+                            true,
+                            cx,
+                        )
+                    } else {
+                        ui::mask(t).into_any_element()
+                    };
+                    let (k1, k2, v) = (key.clone(), key.clone(), value.clone());
+                    rows.push(
+                        key_row(t, ("key", i), key, focused, value_el)
+                            .child_actions(vec![
+                                (!value.is_binary()).then(|| {
+                                    let (icon, tip) = if revealed {
+                                        (ui::Icon::EyeOff, "Hide")
+                                    } else {
+                                        (ui::Icon::Eye, "Reveal")
+                                    };
+                                    ui::icon_button(t, ("reveal", i), icon, tip)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_reveal(&k1, cx)
+                                        }))
+                                        .into_any_element()
+                                }),
+                                Some(
+                                    ui::icon_button(
+                                        t,
+                                        ("copy", i),
+                                        ui::Icon::Copy,
+                                        if value.is_binary() {
+                                            "Copy as base64"
+                                        } else {
+                                            "Copy without revealing"
+                                        },
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_secret(k2.clone(), v.clone(), cx)
+                                    }))
+                                    .into_any_element(),
+                                ),
+                            ])
+                            .into_any_element(),
+                    );
+                }
+                extra = Some(
+                    div()
+                        .id("clear-clipboard")
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(t.muted)
+                        .child(ui::checkbox(t, self.settings.clear_clipboard))
+                        .child("Clear clipboard 30s after copying")
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_clear_clipboard(cx)))
+                        .into_any_element(),
+                );
+            }
+            Kind::ConfigMap => {
+                let Some(c) = snap.config_map(&r) else {
+                    return centered_note(t, "Not in snapshot", "Refresh to load it again.");
+                };
+                meta.push(keys_label(c.data.len()));
+                if let Some(at) = c.created {
+                    meta.push(format!("{} old", age(at, now)));
+                }
+                for (i, (key, value)) in c.data.iter().enumerate() {
+                    let focused = open.focus_key.as_deref() == Some(key.as_str());
+                    let (value_el, copy): (AnyElement, Option<String>) = match value {
+                        ConfigValue::Text(s) => (
+                            self.selectable(
+                                t,
+                                ("val", i),
+                                field_id(&r, key),
+                                key,
+                                s.clone(),
+                                false,
+                                cx,
+                            ),
+                            Some(s.clone()),
+                        ),
+                        ConfigValue::Binary(n) => (
+                            ui::badge(binary_label(*n), t.muted, t.hover).into_any_element(),
+                            None,
+                        ),
+                    };
+                    let k = key.clone();
+                    rows.push(
+                        key_row(t, ("key", i), key, focused, value_el)
+                            .child_actions(vec![copy.map(|text| {
+                                ui::icon_button(t, ("copy", i), ui::Icon::Copy, "Copy value")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_text(k.clone(), text.clone(), cx)
+                                    }))
+                                    .into_any_element()
+                            })])
+                            .into_any_element(),
+                    );
+                }
+            }
+            _ => {
+                let Some(w) = snap.workload(&r) else {
+                    return centered_note(t, "Not in snapshot", "Refresh to load it again.");
+                };
+                meta.push(format!(
+                    "{} env var{}",
+                    w.env.len(),
+                    if w.env.len() == 1 { "" } else { "s" }
+                ));
+                if let Some(at) = w.created {
+                    meta.push(format!("{} old", age(at, now)));
+                }
+                for (i, e) in w.env.iter().enumerate() {
+                    let focused = open.focus_key.as_deref() == Some(e.name.as_str());
+                    let target = match &e.source {
+                        EnvSource::ConfigMapKey { name, key } => Some((
+                            ResourceRef::new(Kind::ConfigMap, &w.namespace, name),
+                            key.clone(),
+                        )),
+                        EnvSource::SecretKey { name, key } => Some((
+                            ResourceRef::new(Kind::Secret, &w.namespace, name),
+                            key.clone(),
+                        )),
+                        _ => None,
+                    };
+                    let value_el: AnyElement = match &e.source {
+                        EnvSource::Literal(v) => self.selectable(
+                            t,
+                            ("val", i),
+                            field_id(&r, &format!("{}/{}", e.container, e.name)),
+                            &e.name,
+                            v.clone(),
+                            false,
+                            cx,
+                        ),
+                        other => {
+                            let text = describe_source(other);
+                            match target {
+                                Some((tr, key)) => div()
+                                    .id(("env-ref", i))
+                                    .font_family(MONO)
+                                    .text_size(px(12.))
+                                    .text_color(t.accent)
+                                    .cursor_pointer()
+                                    .hover(|s| s.underline())
+                                    .child(format!("→ {text}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_resource(tr.clone(), Some(key.clone()), cx)
+                                    }))
+                                    .into_any_element(),
+                                None => ui::mono(text).text_color(t.muted).into_any_element(),
+                            }
+                        }
+                    };
+                    rows.push(
+                        key_row(
+                            t,
+                            ("key", i),
+                            &format!("{}: {}", e.container, e.name),
+                            focused,
+                            value_el,
+                        )
+                        .into_any_element(),
+                    );
+                }
+                let mut refs: Vec<ResourceRef> = Vec::new();
+                for b in &w.bulk {
+                    let rr = ResourceRef::new(b.kind, &w.namespace, &b.name);
+                    if !refs.contains(&rr) {
+                        refs.push(rr);
+                    }
+                }
+                if !refs.is_empty() {
+                    extra = Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(ui::label(t, "USES (envFrom, volumes)"))
+                            .child(chips(t, "uses", &refs, cx))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .px(px(20.))
+                    .py(px(16.))
+                    .text_color(t.faint)
+                    .child("No keys")
+                    .into_any_element(),
+            );
+        }
+
+        let name = r.name.clone();
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(20.))
+            .pt(px(18.))
+            .pb(px(14.))
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(ui::kind_badge(t, r.kind))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(r.name.clone()),
+                    )
+                    .child(
+                        ui::icon_button(t, "copy-name", ui::Icon::Copy, "Copy name").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.copy_text("name".into(), name.clone(), cx)
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(meta.join("  ·  ")),
+            )
+            .when(r.kind != Kind::Secret && r.kind != Kind::ConfigMap, |d| d)
+            .when(matches!(r.kind, Kind::Secret | Kind::ConfigMap), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(ui::label(t, "USED BY"))
+                        .child(if used_by.is_empty() {
+                            div()
+                                .text_size(px(12.))
+                                .text_color(t.faint)
+                                .child("No workload in this namespace references it.")
+                                .into_any_element()
+                        } else {
+                            chips(t, "used-by", &used_by, cx).into_any_element()
+                        }),
+                )
+            })
+            .children(extra);
+
+        div()
+            .id(gpui::SharedString::from(format!(
+                "detail-{}-{}",
+                r.namespace, r.name
+            )))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.detail_scroll)
+            .child(header)
+            .children(rows)
+            .into_any_element()
+    }
+}
+
+impl KubeHuman {
+    /// R17: a value whose text can be selected by dragging (double-click selects all) and copied with ⌘C.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn selectable(
+        &self,
+        t: &Theme,
+        id: (&'static str, usize),
+        field: String,
+        key: &str,
+        text: String,
+        secret: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.selectable_styled(t, id, field, key, text, secret, &[], cx)
+    }
+
+    /// [`Self::selectable`] with base highlights, e.g. YAML syntax colours.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn selectable_styled(
+        &self,
+        t: &Theme,
+        id: (&'static str, usize),
+        field: String,
+        key: &str,
+        text: String,
+        secret: bool,
+        base: &[(std::ops::Range<usize>, HighlightStyle)],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let range = self
+            .selection
+            .as_ref()
+            // The text can change under a kept selection (refresh, ages), so match it too.
+            .filter(|s| s.field == field && s.text.as_str() == text)
+            .map(|s| s.range())
+            .filter(|r| !r.is_empty());
+        let sel = range.map(|r| {
+            let style = HighlightStyle {
+                background_color: Some(Hsla::from(t.accent).opacity(0.5)),
+                ..Default::default()
+            };
+            (r, style)
+        });
+        let highlights = ui::merge_highlights(base, sel);
+        let mut styled = StyledText::new(text.clone());
+        if !highlights.is_empty() {
+            styled = styled.with_highlights(highlights);
+        }
+        let down_layout = styled.layout().clone();
+        let move_layout = down_layout.clone();
+        let move_field = field.clone();
+        let move_text = text.clone();
+        let key = key.to_string();
+        div()
+            .id(id)
+            .font_family(MONO)
+            .text_size(px(12.))
+            .text_color(t.text)
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus, cx);
+                    let ix = text_index(&down_layout, ev.position, &text);
+                    let same = this
+                        .selection
+                        .as_ref()
+                        .filter(|s| s.field == field && s.text.as_str() == text);
+                    let (anchor, head) = if ev.click_count >= 2 {
+                        (0, text.len())
+                    } else if ev.modifiers.shift
+                        && let Some(s) = same
+                    {
+                        (s.anchor, ix)
+                    } else {
+                        (ix, ix)
+                    };
+                    this.selection = Some(TextSelection {
+                        field: field.clone(),
+                        key: key.clone(),
+                        text: Zeroizing::new(text.clone()),
+                        secret,
+                        anchor,
+                        head,
+                        dragging: ev.click_count < 2,
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                let Some(sel) = this.selection.as_mut() else {
+                    return;
+                };
+                if !sel.dragging
+                    || sel.field != move_field
+                    || sel.text.as_str() != move_text
+                    || ev.pressed_button != Some(MouseButton::Left)
+                {
+                    return;
+                }
+                let ix = text_index(&move_layout, ev.position, &sel.text);
+                if ix != sel.head {
+                    sel.head = ix;
+                    cx.notify();
+                }
+            }))
+            .child(styled)
+            .into_any_element()
+    }
+}
+
+/// Byte offset under the pointer, clamped to a char boundary.
+fn text_index(layout: &TextLayout, pos: gpui::Point<gpui::Pixels>, text: &str) -> usize {
+    let mut ix = layout
+        .index_for_position(pos)
+        .unwrap_or_else(|i| i)
+        .min(text.len());
+    while !text.is_char_boundary(ix) {
+        ix -= 1;
+    }
+    ix
+}
+
+fn field_id(r: &ResourceRef, key: &str) -> String {
+    format!("{}/{}/{}/{key}", r.kind.short(), r.namespace, r.name)
+}
+
+/// Clickable chips for related resources.
+fn chips(t: &Theme, id: &'static str, refs: &[ResourceRef], cx: &mut Context<KubeHuman>) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .children(refs.iter().enumerate().map(|(i, r)| {
+            let target = r.clone();
+            div()
+                .id((id, i))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.border_strong)
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover))
+                .child(div().text_color(t.faint).child(r.kind.short()))
+                .child(r.name.clone())
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.open_resource(target.clone(), None, cx)),
+                )
+        }))
+}
+
+fn used_by_row(
+    t: &Theme,
+    id: (&'static str, usize),
+    refs: &[ResourceRef],
+    cx: &mut Context<KubeHuman>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.))
+        .pt(px(2.))
+        .text_size(px(11.))
+        .child(div().text_color(t.faint).child("Used by"))
+        .children(refs.iter().take(6).enumerate().map(|(i, r)| {
+            let target = r.clone();
+            div()
+                .id(("used-chip", id.1 * 100 + i))
+                .px(px(6.))
+                .py(px(1.))
+                .rounded(px(4.))
+                .bg(t.hover)
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(t.text))
+                .child(r.to_string())
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.open_resource(target.clone(), None, cx)),
+                )
+        }))
+        .when(refs.len() > 6, |d| {
+            d.child(
+                div()
+                    .text_color(t.faint)
+                    .child(format!("+{} more", refs.len() - 6)),
+            )
+        })
+}
+
+fn hit_value(t: &Theme, v: &HitValue, value_matched: bool) -> AnyElement {
+    let base = div()
+        .flex_1()
+        .min_w(px(0.))
+        .truncate()
+        .font_family(MONO)
+        .text_size(px(12.));
+    match v {
+        HitValue::Matched(s) => {
+            let text = format!("{}{}{}", s.before, s.matched, s.after);
+            let start = s.before.len();
+            base.child(ui::highlighted(
+                t,
+                text,
+                std::iter::once(start..start + s.matched.len()).collect(),
+            ))
+            .into_any_element()
+        }
+        HitValue::Preview(p) => base.text_color(t.muted).child(p.clone()).into_any_element(),
+        HitValue::Masked => div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap(px(8.))
+            .child(ui::mask(t))
+            .when(value_matched, |d| {
+                d.child(ui::badge("value matches", t.warn, t.warn_soft))
+            })
+            .into_any_element(),
+        HitValue::Binary(n) => base
+            .text_color(t.faint)
+            .child(binary_label(*n))
+            .into_any_element(),
+        HitValue::Reference(r) => base.text_color(t.muted).child(r.clone()).into_any_element(),
+    }
+}
+
+pub(crate) fn search_box(t: &Theme, input: AnyElement, h: f32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(h))
+        .px(px(10.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(t.border_strong)
+        .bg(t.surface)
+        .child(
+            gpui::svg()
+                .flex_none()
+                .path(ui::Icon::Search.path())
+                .size(px(13.))
+                .text_color(t.faint),
+        )
+        .child(input)
+}
+
+struct KeyRow {
+    inner: gpui::Stateful<Div>,
+    value: AnyElement,
+    key: String,
+    focused: bool,
+    t: Theme,
+    actions: Vec<AnyElement>,
+}
+
+fn key_row(
+    t: &Theme,
+    id: (&'static str, usize),
+    key: &str,
+    focused: bool,
+    value: AnyElement,
+) -> KeyRow {
+    KeyRow {
+        inner: div().id(id),
+        value,
+        key: key.to_string(),
+        focused,
+        t: *t,
+        actions: Vec::new(),
+    }
+}
+
+impl KeyRow {
+    fn child_actions(mut self, actions: Vec<Option<AnyElement>>) -> Self {
+        self.actions = actions.into_iter().flatten().collect();
+        self
+    }
+}
+
+impl IntoElement for KeyRow {
+    type Element = gpui::Stateful<Div>;
+
+    fn into_element(self) -> Self::Element {
+        let t = self.t;
+        self.inner
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(20.))
+            .py(px(12.))
+            .relative()
+            .border_b_1()
+            .border_color(t.border)
+            .when(self.focused, |d| {
+                d.bg(t.accent_soft).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(t.accent),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_family(MONO)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.key),
+                    )
+                    .children(self.actions),
+            )
+            .child(div().flex().min_w(px(0.)).child(self.value))
+    }
+}
+
+fn keys_label(n: usize) -> String {
+    format!("{n} key{}", if n == 1 { "" } else { "s" })
+}
+
+fn short_type(t: &str) -> &str {
+    t.strip_prefix("kubernetes.io/").unwrap_or(t)
+}

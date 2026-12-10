@@ -1,0 +1,1205 @@
+//! Browse pages ([browse spec](../../../intent/browse/spec.md) B1–B9): per-kind lists with
+//! child rows, and a Summary / YAML detail.
+
+use std::sync::Arc;
+
+use futures::StreamExt;
+use gpui::{
+    AnyElement, App, Context, Div, FontWeight, IntoElement, SharedString, Stateful, Task, Window,
+    div, prelude::*, px, uniform_list,
+};
+use kh_core::Namespaces;
+use kh_core::browse::{self, Health, RawObject, ResType, Status};
+use kh_core::text::{age, find_ci, now_unix};
+use kh_kube::KhError;
+use kh_kube::browse::{ListEvent, ListRequest, TypesSource};
+
+use crate::app::{KubeHuman, Page};
+use crate::pages::search_box;
+use crate::settings::Column;
+use crate::theme::Theme;
+use crate::ui;
+use crate::view::centered_note;
+
+const ROW_H: f32 = 50.;
+
+/// One cached list for (context, kind) (B7).
+#[derive(Default)]
+pub struct ListState {
+    pub items: Vec<Arc<RawObject>>,
+    /// B8: a refresh of a loaded list fills this and swaps it in when done.
+    incoming: Option<Vec<Arc<RawObject>>>,
+    pub loading: bool,
+    pub loaded: bool,
+    pub stale: bool,
+    pub error: Option<KhError>,
+    pub update_failed: Option<KhError>,
+    pub no_access: Vec<String>,
+    pub warnings: Vec<KhError>,
+    pub fetched_at: Option<i64>,
+    /// The namespace scope `items` were listed with.
+    pub scope: Option<kh_core::NamespaceScope>,
+    /// The scope of the load in flight; becomes `scope` when its items are shown.
+    pending_scope: Option<kh_core::NamespaceScope>,
+    /// Each load gets its own id, so a refresh can't drop another list's results.
+    generation: u64,
+    task: Option<Task<()>>,
+}
+
+impl ListState {
+    pub fn first_load(&self) -> bool {
+        self.loading && self.incoming.is_none()
+    }
+
+    pub fn updating(&self) -> bool {
+        self.loading && self.incoming.is_some()
+    }
+
+    fn stop(&mut self) {
+        if self.loading {
+            self.task = None;
+            self.loading = false;
+            self.incoming = None;
+            self.stale = true;
+        }
+    }
+}
+
+/// B5: the custom resource types of one context.
+#[derive(Default)]
+pub enum CustomTypes {
+    #[default]
+    NotLoaded,
+    /// Held so the request runs; dropping it cancels.
+    Loading {
+        _task: Task<()>,
+    },
+    Loaded(Vec<ResType>, TypesSource),
+    Failed(KhError),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum DetailTab {
+    #[default]
+    Summary,
+    Yaml,
+}
+
+/// The object shown in the browse detail pane.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BrowseOpen {
+    pub res: ResType,
+    pub key: String,
+}
+
+/// A visible list row: a parent, or one of its children (B3).
+#[derive(Clone)]
+pub struct Row {
+    pub res: ResType,
+    pub obj: Arc<RawObject>,
+    pub child: bool,
+    pub kids: usize,
+    pub expandable: bool,
+    pub expanded: bool,
+}
+
+/// What the top bar says for a browse page (B8).
+pub struct PageStatus {
+    pub first_load: Option<usize>,
+    pub updating: bool,
+    pub failed: bool,
+    pub fetched_at: Option<i64>,
+}
+
+impl Page {
+    /// B1: the kind a browse page lists.
+    pub fn primary(self) -> Option<ResType> {
+        match self {
+            Page::Nodes => Some(ResType::nodes()),
+            Page::Deployments => Some(ResType::deployments()),
+            Page::StatefulSets => Some(ResType::stateful_sets()),
+            Page::CronJobs => Some(ResType::cron_jobs()),
+            Page::Services => Some(ResType::services()),
+            _ => None,
+        }
+    }
+
+    pub fn is_browse(self) -> bool {
+        self.primary().is_some() || self == Page::CustomResources
+    }
+}
+
+impl KubeHuman {
+    // ---------- loading (B7–B9) ----------
+
+    /// The kinds the visible page shows: its kind, then its child kind.
+    pub(crate) fn visible_types(&self) -> Vec<ResType> {
+        let primary = match self.page {
+            Page::CustomResources => self.custom_type.clone(),
+            p => p.primary(),
+        };
+        primary
+            .into_iter()
+            .flat_map(|r| {
+                let child = r.child();
+                std::iter::once(r).chain(child)
+            })
+            .collect()
+    }
+
+    pub(crate) fn list_state(&self, r: &ResType) -> Option<&ListState> {
+        self.state()?.lists.get(r)
+    }
+
+    /// B7: load the visible page's kinds unless they're cached.
+    pub(crate) fn ensure_visible(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::CustomResources && self.custom_type.is_none() {
+            if self
+                .state()
+                .is_some_and(|s| matches!(s.custom_types, CustomTypes::NotLoaded))
+            {
+                self.load_custom_types(cx);
+            }
+            return;
+        }
+        for r in self.visible_types() {
+            let need = self
+                .list_state(&r)
+                .is_none_or(|l| l.stale || (!l.loaded && !l.loading));
+            if need {
+                self.load_list(r, cx);
+            }
+        }
+    }
+
+    /// B8: reload the visible kinds and mark the other cached lists stale.
+    pub(crate) fn refresh_visible(&mut self, cx: &mut Context<Self>) {
+        let visible = self.visible_types();
+        let picking = self.page == Page::CustomResources && self.custom_type.is_none();
+        if let Some(st) = self.state_mut() {
+            for (r, l) in st.lists.iter_mut() {
+                if !visible.contains(r) {
+                    l.stale = true;
+                }
+            }
+            if !picking && !matches!(st.custom_types, CustomTypes::Loading { .. }) {
+                st.custom_types = CustomTypes::NotLoaded;
+            }
+        }
+        if picking {
+            self.load_custom_types(cx);
+        }
+        for r in visible {
+            self.load_list(r, cx);
+        }
+    }
+
+    /// Leaving a context stops its loads; they restart when it's shown again.
+    pub(crate) fn stop_lists(&mut self) {
+        if let Some(st) = self.state_mut() {
+            st.lists.values_mut().for_each(ListState::stop);
+            if matches!(st.custom_types, CustomTypes::Loading { .. }) {
+                st.custom_types = CustomTypes::NotLoaded;
+            }
+        }
+    }
+
+    fn load_list(&mut self, res: ResType, cx: &mut Context<Self>) {
+        let (Some(ctx), Some(configs)) = (self.context.clone(), self.configs.clone()) else {
+            return;
+        };
+        self.list_seq += 1;
+        let generation = self.list_seq;
+        let Some(st) = self.state_mut() else { return };
+        let scope = st.scope.clone();
+        let fallback = match &st.snapshot.namespaces {
+            Namespaces::Known(n) => n.clone(),
+            _ => Vec::new(),
+        };
+        let l = st.lists.entry(res.clone()).or_default();
+        let keep = l.loaded && l.error.is_none();
+        l.incoming = keep.then(Vec::new);
+        if !keep {
+            l.items.clear();
+            l.loaded = false;
+        }
+        l.pending_scope = Some(scope.clone());
+        if !keep {
+            l.scope = Some(scope.clone());
+        }
+        l.loading = true;
+        l.stale = false;
+        l.error = None;
+        l.update_failed = None;
+        l.no_access.clear();
+        l.warnings.clear();
+        l.generation = generation;
+
+        let req = ListRequest {
+            context: ctx.clone(),
+            scope,
+            res: res.clone(),
+            fallback,
+        };
+        let mut rx = self.backend.list(&configs, req);
+        let key = res.clone();
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(ev) = rx.next().await {
+                if this
+                    .update(cx, |this, cx| {
+                        this.apply_list(&ctx, &key, generation, ev, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        if let Some(l) = self.state_mut().and_then(|s| s.lists.get_mut(&res)) {
+            l.task = Some(task);
+        }
+    }
+
+    fn apply_list(
+        &mut self,
+        ctx: &str,
+        res: &ResType,
+        generation: u64,
+        ev: ListEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(l) = self.states.get_mut(ctx).and_then(|s| s.lists.get_mut(res)) else {
+            return;
+        };
+        if l.generation != generation {
+            return;
+        }
+        match ev {
+            ListEvent::Items(v) => {
+                let streaming = l.incoming.is_none();
+                let target = l.incoming.as_mut().unwrap_or(&mut l.items);
+                target.extend(v.into_iter().map(Arc::new));
+                if !streaming {
+                    return;
+                }
+                sort(&mut l.items);
+            }
+            ListEvent::NoAccess(ns) => l.no_access.push(ns),
+            ListEvent::Warning(w) => l.warnings.push(w),
+            ListEvent::Failed(e) => {
+                if l.incoming.is_some() {
+                    l.update_failed = Some(e);
+                } else {
+                    l.error = Some(e);
+                }
+            }
+            ListEvent::Done => {
+                l.loading = false;
+                l.loaded = true;
+                match l.incoming.take() {
+                    Some(mut next) if l.update_failed.is_none() => {
+                        sort(&mut next);
+                        l.items = next;
+                        l.scope = l.pending_scope.clone();
+                        l.fetched_at = Some(now_unix());
+                    }
+                    Some(_) => {}
+                    None if l.error.is_none() => l.fetched_at = Some(now_unix()),
+                    None => {}
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn load_custom_types(&mut self, cx: &mut Context<Self>) {
+        let (Some(ctx), Some(configs)) = (self.context.clone(), self.configs.clone()) else {
+            return;
+        };
+        let rx = self.backend.custom_types(&configs, ctx.clone());
+        let key = ctx.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let res = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(st) = this.states.get_mut(&key) {
+                    st.custom_types = match res {
+                        Ok(Ok((types, src))) => CustomTypes::Loaded(types, src),
+                        Ok(Err(e)) => CustomTypes::Failed(e),
+                        Err(_) => CustomTypes::NotLoaded,
+                    };
+                }
+                cx.notify();
+            });
+        });
+        if let Some(st) = self.states.get_mut(&ctx) {
+            st.custom_types = CustomTypes::Loading { _task: task };
+        }
+    }
+
+    /// B8: the top bar status for a browse page.
+    pub(crate) fn browse_status(&self) -> Option<PageStatus> {
+        if !self.page.is_browse() {
+            return None;
+        }
+        let lists: Vec<&ListState> = self
+            .visible_types()
+            .iter()
+            .filter_map(|r| self.list_state(r))
+            .collect();
+        if lists.is_empty() {
+            return None;
+        }
+        let first = lists.iter().any(|l| l.first_load());
+        Some(PageStatus {
+            first_load: first.then(|| lists.iter().map(|l| l.items.len()).sum()),
+            updating: lists.iter().any(|l| l.updating()),
+            failed: lists.iter().any(|l| l.update_failed.is_some()),
+            fetched_at: lists
+                .iter()
+                .map(|l| l.fetched_at)
+                .collect::<Option<Vec<_>>>()
+                .and_then(|v| v.into_iter().min()),
+        })
+    }
+
+    // ---------- selection ----------
+
+    pub(crate) fn toggle_expanded(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_object(&mut self, res: ResType, key: String, cx: &mut Context<Self>) {
+        let open = BrowseOpen { res, key };
+        if self.browse_open.as_ref() != Some(&open) {
+            self.selection = None;
+            self.browse_open = Some(open);
+            self.detail_scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_custom_type(&mut self, r: Option<ResType>, cx: &mut Context<Self>) {
+        self.custom_type = r;
+        self.browse_open = None;
+        self.expanded.clear();
+        self.selection = None;
+        let placeholder = if self.custom_type.is_some() {
+            "Filter by name"
+        } else {
+            "Filter types"
+        };
+        self.list_filter.update(cx, |i, cx| {
+            i.set_placeholder(placeholder);
+            i.set_text("", cx);
+        });
+        self.ensure_visible(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_detail_tab(&mut self, tab: DetailTab, cx: &mut Context<Self>) {
+        self.detail_tab = tab;
+        self.selection = None;
+        cx.notify();
+    }
+
+    fn opened(&self) -> Option<(ResType, Arc<RawObject>)> {
+        let open = self.browse_open.as_ref()?;
+        let obj = self
+            .list_state(&open.res)?
+            .items
+            .iter()
+            .find(|o| o.key() == open.key)?
+            .clone();
+        Some((open.res.clone(), obj))
+    }
+
+    /// B2, B3: parents matching the filter, each followed by its children when expanded.
+    pub(crate) fn browse_rows(&self, cx: &App) -> Vec<Row> {
+        let types = self.visible_types();
+        let Some(primary) = types.first() else {
+            return Vec::new();
+        };
+        let Some(list) = self.list_state(primary) else {
+            return Vec::new();
+        };
+        let q = self.list_filter.read(cx).text().trim().to_string();
+        let child = types.get(1);
+        let grouped = child
+            .and_then(|c| self.list_state(c))
+            .map(|l| browse::group_children(&primary.kind, &l.items))
+            .unwrap_or_default();
+        let mut rows = Vec::new();
+        for p in &list.items {
+            if !q.is_empty() && find_ci(&p.name, &q).is_none() {
+                continue;
+            }
+            let key = p.key();
+            let kids = grouped.get(&key);
+            let expanded = self.expanded.contains(&key);
+            rows.push(Row {
+                res: primary.clone(),
+                obj: p.clone(),
+                child: false,
+                kids: kids.map_or(0, Vec::len),
+                expandable: child.is_some(),
+                expanded,
+            });
+            if let (true, Some(kids), Some(child)) = (expanded, kids, child) {
+                rows.extend(kids.iter().map(|k| Row {
+                    res: child.clone(),
+                    obj: k.clone(),
+                    child: true,
+                    kids: 0,
+                    expandable: false,
+                    expanded: false,
+                }));
+            }
+        }
+        rows
+    }
+
+    // ---------- rendering ----------
+
+    pub(crate) fn render_browse_page(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let picking = self.page == Page::CustomResources && self.custom_type.is_none();
+        let list = if picking {
+            self.render_type_list(t, cx)
+        } else {
+            self.render_object_list(t, cx)
+        };
+        let detail = match self.opened() {
+            Some((_, obj)) => self.render_browse_detail(t, &obj, cx),
+            None if picking => centered_note(
+                t,
+                "Pick a custom resource type",
+                "Its objects are listed here once you pick one.",
+            ),
+            None => centered_note(
+                t,
+                "Select a resource",
+                "Its status, details and YAML show here.",
+            ),
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .child(list)
+            .child(self.splitter(Column::List, t, cx))
+            .child(detail)
+            .into_any_element()
+    }
+
+    fn list_column(&self, t: &Theme) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(self.settings.columns.list))
+            .h_full()
+            .border_r_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .p(px(10.))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(search_box(
+                        t,
+                        self.list_filter.clone().into_any_element(),
+                        30.,
+                    )),
+            )
+    }
+
+    fn render_object_list(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let types = self.visible_types();
+        let Some(primary) = types.first().cloned() else {
+            return self.list_column(t).into_any_element();
+        };
+        let list = self.list_state(&primary);
+        let rows = self.browse_rows(cx).len();
+        let parents = list.map_or(0, |l| l.items.len());
+        let multi_ns = primary.namespaced
+            && self
+                .state()
+                .is_some_and(|s| s.scope.is_all() || s.scope.namespaces().len() > 1);
+
+        let body: AnyElement = if rows > 0 {
+            uniform_list(
+                "browse-list",
+                rows,
+                cx.processor(
+                    move |this, range: std::ops::Range<usize>, window: &mut Window, cx| {
+                        let t = Theme::for_appearance(window.appearance());
+                        let rows = this.browse_rows(cx);
+                        let now = now_unix();
+                        range
+                            .filter_map(|i| rows.get(i).cloned().map(|r| (i, r)))
+                            .map(|(i, row)| this.render_row(&t, i, row, multi_ns, now, cx))
+                            .collect::<Vec<_>>()
+                    },
+                ),
+            )
+            .track_scroll(&self.list_scroll)
+            .flex_1()
+            .into_any_element()
+        } else {
+            let plural = plural_label(&primary);
+            let (title, body) = match list {
+                Some(l) if l.first_load() => (
+                    format!("Loading {plural}…"),
+                    "Results appear as they arrive.".to_string(),
+                ),
+                Some(l) if l.error.is_some() => (
+                    "Couldn't load".into(),
+                    l.error
+                        .as_ref()
+                        .map(|e| e.message.clone())
+                        .unwrap_or_default(),
+                ),
+                Some(l) if !l.no_access.is_empty() && l.items.is_empty() => (
+                    "No access".into(),
+                    format!("Your account can't list {plural} here."),
+                ),
+                _ if !self.list_filter.read(cx).text().is_empty() => {
+                    ("No matches".into(), "No name contains that text.".into())
+                }
+                _ => (format!("No {plural}"), "None in this scope.".into()),
+            };
+            centered_note(t, &title, &body)
+        };
+
+        let mut notes: Vec<String> = Vec::new();
+        for l in types.iter().filter_map(|r| self.list_state(r)) {
+            if !l.no_access.is_empty() && !l.items.is_empty() {
+                notes.push(format!("No access in: {}", ns_list(&l.no_access)));
+            }
+            if let Some(e) = &l.update_failed {
+                notes.push(format!("Update failed: {}", e.message));
+            }
+            notes.extend(
+                l.warnings
+                    .iter()
+                    .take(2)
+                    .map(|w| format!("⚠ {}", w.message)),
+            );
+        }
+        // A child kind the user can't list (e.g. Pods) is worth saying once.
+        if let Some(c) = types.get(1).and_then(|r| self.list_state(r))
+            && c.items.is_empty()
+            && (!c.no_access.is_empty() || c.error.is_some())
+        {
+            notes.push(format!(
+                "Can't list {} here, so rows can't expand.",
+                plural_label(&types[1])
+            ));
+        }
+
+        self.list_column(t)
+            .when(self.page == Page::CustomResources, |d| {
+                d.child(
+                    div()
+                        .id("crd-back")
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .child(div().text_color(t.faint).child("←"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(primary.kind.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(t.faint)
+                                .child(primary.group.clone()),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.set_custom_type(None, cx))),
+                )
+            })
+            .children(notes.into_iter().map(|n| {
+                div()
+                    .px(px(14.))
+                    .py(px(6.))
+                    .text_size(px(11.))
+                    .text_color(t.warn)
+                    .border_b_1()
+                    .border_color(t.border)
+                    .line_clamp(2)
+                    .child(n)
+            }))
+            .child(body)
+            .child(footer(
+                t,
+                format!("{parents} {}", count_label(&primary, parents)),
+            ))
+            .into_any_element()
+    }
+
+    fn render_row(
+        &self,
+        t: &Theme,
+        i: usize,
+        row: Row,
+        multi_ns: bool,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = row.obj.key();
+        let active = self
+            .browse_open
+            .as_ref()
+            .is_some_and(|o| o.res == row.res && o.key == key);
+        let status = browse::row_status(&row.obj);
+        let mut meta: Vec<String> = Vec::new();
+        if multi_ns
+            && !row.child
+            && let Some(ns) = &row.obj.namespace
+        {
+            meta.push(ns.clone());
+        }
+        if row.obj.kind == "Pod" {
+            let ps = browse::pod_status(&row.obj);
+            meta.push(format!("{} ready", ps.ready));
+            if ps.restarts > 0 {
+                meta.push(format!("{} restarts", ps.restarts));
+            }
+        }
+        if let Some(sched) = row
+            .obj
+            .body
+            .pointer("/spec/schedule")
+            .and_then(|v| v.as_str())
+        {
+            meta.push(sched.to_string());
+        }
+        if row.expandable {
+            meta.push(match (row.kids, row.res.kind.as_str()) {
+                (1, "CronJob") => "1 job".into(),
+                (n, "CronJob") => format!("{n} jobs"),
+                (1, _) => "1 pod".into(),
+                (n, _) => format!("{n} pods"),
+            });
+        }
+        if let Some(c) = row.obj.created {
+            meta.push(age(c, now));
+        }
+
+        let (res, open_key, toggle_key) = (row.res.clone(), key.clone(), key);
+        let expand = row.expandable && row.kids > 0;
+        let is_child = row.child;
+        let chevron = div()
+            .id(("chevron", i))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .rounded(px(4.))
+            .text_size(px(10.))
+            .text_color(t.faint)
+            .when(row.kids > 0, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(t.hover).text_color(t.text))
+                    .child(if row.expanded { "▼" } else { "▶" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_expanded(toggle_key.clone(), cx)
+                    }))
+            });
+
+        div()
+            .id(("browse-row", i))
+            .w_full()
+            .h(px(ROW_H))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(if row.child { 36. } else { 8. }))
+            .pr(px(14.))
+            .cursor_pointer()
+            .border_l_2()
+            .border_color(if active {
+                t.accent
+            } else {
+                gpui::transparent_black().into()
+            })
+            .when(active, |d| d.bg(t.selected))
+            .when(!active, |d| d.hover(|s| s.bg(t.hover)))
+            .when(row.expandable, |d| d.child(chevron))
+            .when(!row.expandable && !row.child, |d| d.pl(px(14.)))
+            .when(row.child, |d| {
+                d.child(ui::badge(short_kind(&row.obj.kind), t.muted, t.hover))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(row.obj.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(t.faint)
+                            .child(meta.join(" · ")),
+                    ),
+            )
+            .child(status_chip(t, &status))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // B3: opening a top-level row expands it and collapses the others;
+                // a child row leaves its parent open. The chevron still toggles.
+                if !is_child {
+                    this.expanded.retain(|k| *k == open_key);
+                    if expand {
+                        this.expanded.insert(open_key.clone());
+                    }
+                }
+                this.open_object(res.clone(), open_key.clone(), cx)
+            }))
+            .into_any_element()
+    }
+
+    /// B5: installed types, grouped by API group.
+    fn render_type_list(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let q = self.list_filter.read(cx).text().trim().to_string();
+        let state = self.state().map(|s| &s.custom_types);
+        let (types, source): (Vec<ResType>, Option<TypesSource>) = match state {
+            Some(CustomTypes::Loaded(v, src)) => (
+                v.iter()
+                    .filter(|r| {
+                        q.is_empty()
+                            || find_ci(&r.kind, &q).is_some()
+                            || find_ci(&r.group, &q).is_some()
+                    })
+                    .cloned()
+                    .collect(),
+                Some(*src),
+            ),
+            _ => (Vec::new(), None),
+        };
+        let count = types.len();
+
+        let body: AnyElement = match state {
+            Some(CustomTypes::Failed(e)) => centered_note(t, "Couldn't load types", &e.message),
+            Some(CustomTypes::Loaded(..)) if types.is_empty() => {
+                if q.is_empty() {
+                    centered_note(
+                        t,
+                        "No custom resources",
+                        "This cluster has no CRDs you can see.",
+                    )
+                } else {
+                    centered_note(t, "No matches", "No type or group contains that text.")
+                }
+            }
+            Some(CustomTypes::Loaded(..)) => {
+                let mut children: Vec<AnyElement> = Vec::new();
+                let mut group: Option<&str> = None;
+                for (i, r) in types.iter().enumerate() {
+                    if group != Some(r.group.as_str()) {
+                        group = Some(r.group.as_str());
+                        children.push(
+                            div()
+                                .px(px(14.))
+                                .pt(px(12.))
+                                .pb(px(4.))
+                                .child(ui::label(t, r.group.clone()))
+                                .into_any_element(),
+                        );
+                    }
+                    let target = r.clone();
+                    children.push(
+                        div()
+                            .id(("crd-type", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(14.))
+                            .py(px(7.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(r.kind.clone()),
+                            )
+                            .child(div().text_size(px(11.)).text_color(t.faint).child(format!(
+                                "{} · {}",
+                                r.version,
+                                if r.namespaced {
+                                    "namespaced"
+                                } else {
+                                    "cluster"
+                                }
+                            )))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_custom_type(Some(target.clone()), cx)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                div()
+                    .id("crd-types")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .children(children)
+                    .into_any_element()
+            }
+            _ => centered_note(t, "Loading types…", "Reading installed CRDs."),
+        };
+
+        let foot = match source {
+            Some(TypesSource::Discovery) => format!(
+                "{count} type{} · from API discovery",
+                if count == 1 { "" } else { "s" }
+            ),
+            _ => format!("{count} type{}", if count == 1 { "" } else { "s" }),
+        };
+        self.list_column(t)
+            .child(body)
+            .child(footer(t, foot))
+            .into_any_element()
+    }
+
+    /// B6: Summary and YAML tabs.
+    fn render_browse_detail(
+        &self,
+        t: &Theme,
+        obj: &Arc<RawObject>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let now = now_unix();
+        let key = obj.key();
+        let name = obj.name.clone();
+        let tab = self.detail_tab;
+        let api_version = obj
+            .body
+            .get("apiVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(20.))
+            .pt(px(18.))
+            .pb(px(12.))
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(ui::badge(obj.kind.clone(), t.success, t.hover))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(obj.name.clone()),
+                    )
+                    .child(
+                        ui::icon_button(t, "copy-name", ui::Icon::Copy, "Copy name").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.copy_text("name".into(), name.clone(), cx)
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(status_chip(t, &browse::row_status(obj)))
+                    .children(obj.namespace.clone())
+                    .children(obj.created.map(|c| format!("{} old", age(c, now))))
+                    .child(div().text_color(t.faint).child(api_version)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .child(
+                        tab_button(t, "tab-summary", "Summary", tab == DetailTab::Summary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_detail_tab(DetailTab::Summary, cx)
+                            })),
+                    )
+                    .child(
+                        tab_button(t, "tab-yaml", "YAML", tab == DetailTab::Yaml).on_click(
+                            cx.listener(|this, _, _, cx| this.set_detail_tab(DetailTab::Yaml, cx)),
+                        ),
+                    ),
+            );
+
+        let body: AnyElement = match tab {
+            DetailTab::Summary => self.render_summary(t, obj, &key, now, cx),
+            DetailTab::Yaml => {
+                let (yaml, tokens) = self.yaml_for(obj);
+                let colours = ui::yaml_highlights(t, &tokens);
+                div()
+                    .px(px(20.))
+                    .py(px(14.))
+                    .child(self.selectable_styled(
+                        t,
+                        ("yaml", 0),
+                        format!("yaml/{}/{key}", obj.kind),
+                        "YAML",
+                        yaml.to_string(),
+                        false,
+                        &colours,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .id(SharedString::from(format!(
+                "browse-detail-{}-{key}",
+                obj.kind
+            )))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.detail_scroll)
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_summary(
+        &self,
+        t: &Theme,
+        obj: &RawObject,
+        key: &str,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sum = browse::summary(obj, now);
+        let mut n = 0usize;
+        let mut row = |this: &Self, label: String, value: String, cx: &mut Context<Self>| {
+            n += 1;
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .py(px(5.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(150.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(t.muted)
+                        .child(label.clone()),
+                )
+                .child(div().flex_1().min_w(px(0.)).child(this.selectable(
+                    t,
+                    ("summary", n),
+                    format!("summary/{}/{key}/{n}", obj.kind),
+                    &label,
+                    value,
+                    false,
+                    cx,
+                )))
+                .into_any_element()
+        };
+
+        let mut blocks: Vec<AnyElement> = Vec::new();
+        let fields: Vec<AnyElement> = sum
+            .fields
+            .into_iter()
+            .map(|(k, v)| row(self, k, v, cx))
+            .collect();
+        blocks.push(
+            div()
+                .flex()
+                .flex_col()
+                .px(px(20.))
+                .py(px(12.))
+                .children(fields)
+                .into_any_element(),
+        );
+        for s in sum.sections {
+            let rows: Vec<AnyElement> = s
+                .rows
+                .into_iter()
+                .map(|(k, v)| row(self, k, v, cx))
+                .collect();
+            blocks.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(20.))
+                    .py(px(12.))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .child(div().pb(px(4.)).child(ui::label(t, s.title.to_uppercase())))
+                    .children(rows)
+                    .into_any_element(),
+            );
+        }
+        div().flex().flex_col().children(blocks).into_any_element()
+    }
+
+    /// YAML is built once per object, not every frame.
+    fn yaml_for(&self, obj: &Arc<RawObject>) -> (SharedString, YamlTokens) {
+        let mut cache = self.yaml_cache.borrow_mut();
+        if let Some((o, y, tokens)) = cache.as_ref()
+            && Arc::ptr_eq(o, obj)
+        {
+            return (y.clone(), tokens.clone());
+        }
+        let y = SharedString::from(obj.yaml());
+        let tokens: YamlTokens = Arc::new(kh_core::yaml_syntax::yaml_tokens(&y));
+        *cache = Some((obj.clone(), y.clone(), tokens.clone()));
+        (y, tokens)
+    }
+}
+
+type YamlTokens = Arc<Vec<(std::ops::Range<usize>, kh_core::yaml_syntax::YamlToken)>>;
+/// The YAML text and its syntax tokens for the open object.
+pub(crate) type YamlCache = (Arc<RawObject>, SharedString, YamlTokens);
+
+fn sort(items: &mut [Arc<RawObject>]) {
+    items.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
+}
+
+pub(crate) fn health_color(t: &Theme, h: Health) -> gpui::Rgba {
+    match h {
+        Health::Good => t.success,
+        Health::Warn => t.warn,
+        Health::Bad => t.danger,
+        Health::Neutral => t.faint,
+    }
+}
+
+fn status_chip(t: &Theme, s: &Status) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .max_w(px(150.))
+        .text_size(px(11.))
+        .text_color(if s.health == Health::Bad {
+            t.danger
+        } else {
+            t.muted
+        })
+        .when(!s.text.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(health_color(t, s.health)),
+            )
+            .child(div().truncate().child(s.text.clone()))
+        })
+}
+
+fn tab_button(t: &Theme, id: &'static str, label: &'static str, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(10.))
+        .h(px(26.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .when(active, |d| d.bg(t.selected).text_color(t.text))
+        .when(!active, |d| {
+            d.text_color(t.muted)
+                .hover(|s| s.bg(t.hover).text_color(t.text))
+        })
+        .child(label)
+}
+
+fn footer(t: &Theme, text: String) -> Div {
+    div()
+        .px(px(14.))
+        .py(px(6.))
+        .border_t_1()
+        .border_color(t.border)
+        .text_size(px(11.))
+        .text_color(t.faint)
+        .child(text)
+}
+
+fn ns_list(ns: &[String]) -> String {
+    ns.iter()
+        .map(|n| {
+            if n == "*" {
+                "all namespaces"
+            } else {
+                n.as_str()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn short_kind(kind: &str) -> &'static str {
+    match kind {
+        "Pod" => "pod",
+        "Job" => "job",
+        _ => "",
+    }
+}
+
+pub(crate) fn plural_label(r: &ResType) -> String {
+    match r.plural.as_str() {
+        "statefulsets" => "StatefulSets".into(),
+        "cronjobs" => "CronJobs".into(),
+        _ => format!("{}s", r.kind),
+    }
+}
+
+fn count_label(r: &ResType, n: usize) -> String {
+    if n == 1 {
+        r.kind.clone()
+    } else {
+        plural_label(r)
+    }
+}
