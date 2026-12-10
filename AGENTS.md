@@ -1,0 +1,31 @@
+# AGENTS.md
+
+kubehuman is a read-only Kubernetes desktop viewer for humans, built with Rust and GPUI.
+
+## Read first
+- `intent/intent.md`: what is wanted and why. Written by humans. Don't change it unless asked.
+- `intent/spec.md`: requirements (R#) and design. Code must trace to an R#.
+
+## Workflow
+intent → spec → plan → code.
+- If a change isn't covered by the spec, update the spec first, or ask.
+- Each new feature gets its own `intent/<feature>/intent.md` + `spec.md`.
+
+## Hard rules
+- **Read-only:** only `get`/`list` against the API. Never write to the kubeconfig file.
+- **Secrets:**
+  - Never log, print, persist or `Debug`-format secret values.
+  - Wrap them in `secrecy` types.
+  - Mask them by default.
+- Only the `kubehuman` crate depends on GPUI. `kh-core` and `kh-kube` stay UI-free and testable.
+- Kubernetes I/O runs on the tokio thread, never on the GPUI foreground.
+
+## Code
+- `cargo fmt`, `cargo clippy -- -D warnings` and `cargo test` must pass.
+- Keep dependencies pinned. GPUI is pinned to an exact version or git revision.
+
+## Writing docs
+- **Concise.** Use bullets and tables, not prose. Cut anything a reader doesn't need to act.
+- Each fact lives in one place. Link to it instead of repeating it.
+- Intent describes the problem, never the solution. Design belongs in the spec.
+- Update docs in the same change as the code they describe.
