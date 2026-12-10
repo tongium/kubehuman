@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review.
 - search config;
 - filter by namespace.
 
-Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md).
+Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md).
 
 ## Requirements
 
@@ -82,11 +82,12 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod lo
   - On macOS, copied values get the concealed-type marker so clipboard managers can skip them. This is written with AppKit directly, since GPUI's clipboard can't set it.
   - An optional auto-clear after 30s, set in Settings. **Off by default** (resolves concern 4). It only clears if nothing else was copied since.
 - **Distribution (R18):**
-  - `scripts/bundle-macos.sh` wraps the binary in an ad-hoc signed `kubehuman.app` (Info.plist plus `AppIcon.icns`).
+  - The app's name is **KubeHuman** (window, menu bar, About, bundle). The binary, crate, formula and settings folder stay `kubehuman`. `build.rs` embeds a minimal Info.plist in the binary, so a bare build (`cargo run`, `target/release/kubehuman`) is named KubeHuman too.
+  - `scripts/bundle-macos.sh` wraps the binary in an ad-hoc signed `KubeHuman.app` (Info.plist plus `AppIcon.icns`).
   - `Formula/kubehuman.rb`: a Homebrew formula that builds from source with `cargo install --locked` and installs the binary and the app. The repo is its own tap. Building from source avoids notarization, which a prebuilt app or cask would need.
 - **Persistence:** only a settings file (`~/Library/Application Support/kubehuman/settings.json`), holding the namespace filter per context, the auto-clear toggle and the auto-refresh interval. It never holds values. `tracing` logs never include values.
 - **Errors (R4):** exec-plugin failures show only the command name, exit status and stderr, never stdout (it carries the token).
-- **UI:** top bar (context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, search field, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. Panes that overflow show a slim scrollbar (5px, inset from the edge) that can be dragged. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch.
+- **UI:** top bar (double-click on an empty part zooms the window, and again restores it; context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, search field, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. Panes that overflow show a slim scrollbar (5px, inset from the edge) that can be dragged. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch.
 - **Settings (⌘, or the toolbar icon):** a sheet for options that rarely change: auto-refresh interval, clipboard auto-clear, reset column widths. Esc or a click outside closes it. Frequent controls (context, namespaces, search filters, Secret values) stay in place. Light and dark follow the system. Keys and menus: see [keyboard](./keyboard/spec.md).
 
 ## How each constraint is met

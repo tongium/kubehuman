@@ -242,6 +242,8 @@ pub enum Icon {
     Settings,
     Gauge,
     HardDrive,
+    Chart,
+    Download,
 }
 
 impl Icon {
@@ -264,6 +266,8 @@ impl Icon {
             Icon::Settings => "icons/sliders.svg",
             Icon::Gauge => "icons/gauge.svg",
             Icon::HardDrive => "icons/hard-drive.svg",
+            Icon::Chart => "icons/chart.svg",
+            Icon::Download => "icons/download.svg",
         }
     }
 }

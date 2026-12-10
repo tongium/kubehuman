@@ -1,4 +1,4 @@
-# kubehuman
+# KubeHuman
 
 A read-only Kubernetes desktop app for macOS. Answer everyday cluster questions in seconds, without `kubectl`.
 
@@ -8,6 +8,7 @@ A read-only Kubernetes desktop app for macOS. Answer everyday cluster questions 
 - **Browse resources:** workloads, config, network and more, and how they relate.
 - **Find what uses the most:** CPU and memory per node, and pods ranked by usage against their requests and limits, with OOM risks flagged. Needs metrics-server.
 - **Check disk space:** see how full each PersistentVolumeClaim is, fullest first, including inodes, and which pods mount it. Needs `get` on `nodes/proxy`.
+- **See when CronJobs run:** CronJob analytics sums up a day (busiest 15 minutes, peak hour, runs per hour) and lists its runs with their status, exportable as CSV: real durations from kept Jobs, the average for the rest. A timeline shows every CronJob's runs; filter active or suspended, and sort by time, frequency or duration.
 - **Read pod logs:** follow live, see a crashed container's previous run, and filter by text or level. JSON logs show as level, message and fields.
 - **Switch cluster and namespace:** pick any context from your kubeconfig.
 
@@ -28,13 +29,13 @@ brew install --HEAD kubehuman
 - `--HEAD` builds the latest `main`. Once a release is tagged, drop `--HEAD`.
 - Add the app to Launchpad, Spotlight and the Dock:
   ```sh
-  ln -sf "$(brew --prefix kubehuman)/kubehuman.app" ~/Applications/kubehuman.app
+  ln -sf "$(brew --prefix kubehuman)/KubeHuman.app" ~/Applications/KubeHuman.app
   ```
 
 | Task | Command |
 |---|---|
 | Update | `brew upgrade --fetch-HEAD kubehuman` |
-| Uninstall | `brew uninstall kubehuman && rm -f ~/Applications/kubehuman.app && brew untap tongium/kubehuman` |
+| Uninstall | `brew uninstall kubehuman && rm -f ~/Applications/KubeHuman.app && brew untap tongium/kubehuman` |
 
 ### From source
 Requirements:
@@ -50,14 +51,14 @@ cargo build --release -p kubehuman
 
 Then either:
 - run it: `./target/release/kubehuman`;
-- install the app: `scripts/bundle-macos.sh target/release/kubehuman ~/Applications`, then open **kubehuman** from Launchpad or Spotlight;
+- install the app: `scripts/bundle-macos.sh target/release/kubehuman ~/Applications`, then open **KubeHuman** from Launchpad or Spotlight;
 - or install the command: `cargo install --path crates/kubehuman --locked`, then run `kubehuman`.
 
 To update: `git pull`, then build and install again.
 
 ## Use
-1. Make sure `kubectl` can reach your cluster. kubehuman reads the same kubeconfig: `KUBECONFIG`, or `~/.kube/config`.
-2. Open kubehuman. It starts on your current context and namespace.
+1. Make sure `kubectl` can reach your cluster. KubeHuman reads the same kubeconfig: `KUBECONFIG`, or `~/.kube/config`.
+2. Open KubeHuman. It starts on your current context and namespace.
 
 | Shortcut | Action |
 |---|---|
@@ -77,7 +78,7 @@ To update: `git pull`, then build and install again.
 
 The **Go** menu lists every page and command. **Help** has the macOS menu search.
 
-- **Namespaces:** ⇧⌘N picks the namespaces kubehuman shows, remembered per context. kubehuman never edits your kubeconfig, so to change a context's default namespace, use kubectl and restart kubehuman:
+- **Namespaces:** ⇧⌘N picks the namespaces KubeHuman shows, remembered per context. KubeHuman never edits your kubeconfig, so to change a context's default namespace, use kubectl and restart KubeHuman:
   ```sh
   kubectl config set-context --current --namespace=my-namespace
   ```

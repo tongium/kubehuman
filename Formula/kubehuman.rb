@@ -14,11 +14,11 @@ class Kubehuman < Formula
 
   def caveats
     <<~EOS
-      kubehuman.app was installed to:
-        #{opt_prefix}/kubehuman.app
+      KubeHuman.app was installed to:
+        #{opt_prefix}/KubeHuman.app
 
       To launch it from Launchpad, Spotlight or the Dock, link it into Applications:
-        ln -sf #{opt_prefix}/kubehuman.app ~/Applications/kubehuman.app
+        ln -sf #{opt_prefix}/KubeHuman.app ~/Applications/KubeHuman.app
 
       Or run it from a terminal:
         kubehuman
@@ -27,7 +27,7 @@ class Kubehuman < Formula
 
   test do
     assert_predicate bin/"kubehuman", :executable?
-    assert_predicate prefix/"kubehuman.app/Contents/MacOS/kubehuman", :executable?
-    system "codesign", "--verify", prefix/"kubehuman.app"
+    assert_predicate prefix/"KubeHuman.app/Contents/MacOS/kubehuman", :executable?
+    system "codesign", "--verify", prefix/"KubeHuman.app"
   end
 end

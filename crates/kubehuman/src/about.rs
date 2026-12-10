@@ -19,7 +19,7 @@ pub fn show(_cx: &mut App) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let name = NSString::from_str("kubehuman");
+    let name = NSString::from_str("KubeHuman");
     let version = NSString::from_str(VERSION);
     let empty = NSString::from_str("");
     // SAFETY: the keys are AppKit constants that are always set.

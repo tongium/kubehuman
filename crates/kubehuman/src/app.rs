@@ -67,12 +67,17 @@ pub enum Popover {
     Shortcuts,
     /// Cluster-info spec C1.
     ClusterInfo,
+    /// Cron-timeline spec T1.
+    CronTimeline,
 }
 
 impl Popover {
     /// Sheets have no text field: Esc reaches the Dismiss binding on the root.
     pub fn is_sheet(self) -> bool {
-        matches!(self, Self::Settings | Self::Shortcuts | Self::ClusterInfo)
+        matches!(
+            self,
+            Self::Settings | Self::Shortcuts | Self::ClusterInfo | Self::CronTimeline
+        )
     }
 }
 
@@ -193,6 +198,9 @@ pub struct KubeHuman {
     pub(crate) volume_stats: Option<crate::volumes::VolumeStats>,
     pub(crate) volume_sort_used: bool,
 
+    // CronJob timeline (cron-timeline spec).
+    pub(crate) cron_timeline: crate::cron_timeline::CronTimeline,
+
     pub(crate) detail_scroll: ScrollHandle,
     pub(crate) nav_scroll: ScrollHandle,
     pub(crate) thumb_drag: Option<crate::scrollbar::ThumbDrag>,
@@ -308,6 +316,7 @@ impl KubeHuman {
             usage_sort: Default::default(),
             volume_stats: None,
             volume_sort_used: true,
+            cron_timeline: Default::default(),
             detail_scroll: ScrollHandle::new(),
             nav_scroll: ScrollHandle::new(),
             thumb_drag: None,

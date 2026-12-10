@@ -31,7 +31,7 @@ fn go<A: gpui::Action>(
 
 pub const TOPBAR_H: f32 = 44.;
 const BOTTOMBAR_H: f32 = 22.;
-const TRAFFIC_LIGHTS_W: f32 = 80.;
+const TRAFFIC_LIGHTS_W: f32 = 92.;
 const CONTEXT_PILL_W: f32 = 200.;
 const NAMESPACE_PILL_W: f32 = 200.;
 const PILL_GAP: f32 = 8.;
@@ -244,6 +244,13 @@ impl KubeHuman {
             .border_b_1()
             .border_color(t.border)
             .window_control_area(WindowControlArea::Drag)
+            // Double-click on empty bar zooms the window, and again restores it.
+            // Controls occlude, so a double-click on them doesn't reach here.
+            .on_mouse_down(MouseButton::Left, |ev, w, _| {
+                if ev.click_count == 2 {
+                    w.zoom_window();
+                }
+            })
             .child(
                 pill(
                     t,
@@ -255,6 +262,7 @@ impl KubeHuman {
                 .child(div().flex_1().truncate().child(ctx_name))
                 .child(div().text_color(t.faint).child("▾"))
                 .tooltip(ui::tip("Switch context (⌘K)"))
+                .occlude()
                 .on_click(cx.listener(|this, _, w, cx| this.open_popover(Popover::Context, w, cx))),
             )
             .child(
@@ -267,6 +275,7 @@ impl KubeHuman {
                 .child(div().text_color(t.faint).text_size(px(11.)).child("ns"))
                 .child(div().flex_1().truncate().child(scope_label))
                 .child(div().text_color(t.faint).child("▾"))
+                .occlude()
                 .on_click(
                     cx.listener(|this, _, w, cx| this.open_popover(Popover::Namespace, w, cx)),
                 ),
@@ -274,9 +283,11 @@ impl KubeHuman {
             .child(div().flex_1().min_w(px(PILL_GAP)))
             .child(self.render_search_field(t, cx))
             .child(
-                ui::icon_button(t, "settings", ui::Icon::Settings, "Settings (⌘,)").on_click(
-                    cx.listener(|this, _, w, cx| this.open_popover(Popover::Settings, w, cx)),
-                ),
+                ui::icon_button(t, "settings", ui::Icon::Settings, "Settings (⌘,)")
+                    .occlude()
+                    .on_click(
+                        cx.listener(|this, _, w, cx| this.open_popover(Popover::Settings, w, cx)),
+                    ),
             )
             .child(self.refresh_button(t, cx))
     }
@@ -287,6 +298,7 @@ impl KubeHuman {
         let has_query = !self.search_input.read(cx).text().is_empty();
         div()
             .id("nav-search")
+            .occlude()
             .flex()
             .flex_shrink(1.)
             .flex_basis(px(SEARCH_W))
@@ -380,6 +392,7 @@ impl KubeHuman {
     fn refresh_button(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if !self.is_refreshing() {
             return ui::icon_button(t, "refresh", ui::Icon::Refresh, "Refresh (⌘R)")
+                .occlude()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.reload_logs(cx);
                     this.request_refresh(cx)
@@ -388,6 +401,7 @@ impl KubeHuman {
         }
         div()
             .id("refresh-busy")
+            .occlude()
             .flex()
             .flex_none()
             .items_center()
@@ -812,6 +826,7 @@ impl KubeHuman {
             Popover::Settings => return self.render_settings(t, cx),
             Popover::Shortcuts => return self.render_shortcuts(t, cx),
             Popover::ClusterInfo => return self.render_cluster_info(t, cx),
+            Popover::CronTimeline => return self.render_cron_timeline(t, cx),
         };
         div()
             .absolute()
@@ -988,6 +1003,37 @@ impl KubeHuman {
         body: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.sheet_frame(t, id, title, SheetSize::Width(width), body, cx)
+    }
+
+    /// A sheet that fills the window but for a margin, with `header` beside the title
+    /// (cron-timeline T1).
+    pub(crate) fn sheet_full(
+        &self,
+        t: &Theme,
+        id: &'static str,
+        title: &'static str,
+        header: AnyElement,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.sheet_frame(t, id, title, SheetSize::Full(header), body, cx)
+    }
+
+    fn sheet_frame(
+        &self,
+        t: &Theme,
+        id: &'static str,
+        title: &'static str,
+        size: SheetSize,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        const MARGIN: f32 = 28.;
+        let (width, header) = match size {
+            SheetSize::Width(w) => (Some(w), None),
+            SheetSize::Full(h) => (None, Some(h)),
+        };
         div()
             .absolute()
             .inset_0()
@@ -1010,8 +1056,15 @@ impl KubeHuman {
                 div()
                     .id(id)
                     .occlude()
-                    .w(px(width))
-                    .max_h(px(620.))
+                    .map(|d| match width {
+                        Some(w) => d.w(px(w)).max_h(px(620.)),
+                        None => d
+                            .absolute()
+                            .top(px(MARGIN))
+                            .bottom(px(MARGIN))
+                            .left(px(MARGIN))
+                            .right(px(MARGIN)),
+                    })
                     .flex()
                     .flex_col()
                     .bg(t.raised)
@@ -1025,17 +1078,35 @@ impl KubeHuman {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .h(px(44.))
+                            // Full sheets get a slim bar; their tabs fill its height.
+                            .h(px(if width.is_none() { 36. } else { 44. }))
                             .pl(px(18.))
                             .pr(px(8.))
                             .border_b_1()
-                            .border_color(t.border)
-                            .child(
+                            .border_color(t.border_strong)
+                            // Full sheets have tabs: a darker header lets the open one stand out.
+                            .when(width.is_none(), |d| {
+                                d.bg(if t.dark { t.surface } else { t.sidebar })
+                            })
+                            // A full sheet's header brings its own title (cron-timeline T1b).
+                            .when(header.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(title),
+                                )
+                            })
+                            .children(header.map(|h| {
                                 div()
+                                    .flex()
                                     .flex_1()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
+                                    .min_w(px(0.))
+                                    .h_full()
+                                    .items_center()
+                                    .pr(px(8.))
+                                    .child(h)
+                            }))
                             .child(
                                 ui::icon_button(t, "sheet-close", ui::Icon::Close, "Close (Esc)")
                                     .on_click(
@@ -1377,6 +1448,12 @@ fn short_context(name: &str) -> &str {
         Some(last) if !last.is_empty() => last,
         _ => name,
     }
+}
+
+/// A sheet's size: a fixed width, or the whole window with controls beside the title.
+enum SheetSize {
+    Width(f32),
+    Full(AnyElement),
 }
 
 #[cfg(test)]

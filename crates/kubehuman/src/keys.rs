@@ -274,15 +274,15 @@ pub fn bind_keys(cx: &mut App) {
     }
     cx.set_menus([
         Menu {
-            name: "kubehuman".into(),
+            name: "KubeHuman".into(),
             items: vec![
-                MenuItem::action("About kubehuman", About),
+                MenuItem::action("About KubeHuman", About),
                 MenuItem::separator(),
                 MenuItem::action("Settings…", OpenSettings),
                 MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
-                MenuItem::action("Quit kubehuman", Quit),
+                MenuItem::action("Quit KubeHuman", Quit),
             ],
             disabled: false,
         },

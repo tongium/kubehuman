@@ -5,6 +5,7 @@ mod app;
 mod assets;
 mod browse;
 mod clipboard;
+mod cron_timeline;
 mod info;
 mod input;
 mod keys;
@@ -63,7 +64,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("kubehuman".into()),
+                        title: Some("KubeHuman".into()),
                         appears_transparent: true,
                         traffic_light_position: Some(point(px(14.), px(15.))),
                     }),

@@ -18,6 +18,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
 
 ### Lists
 - **B2.** Each page lists its kind in the active namespace scope (R13), filterable by name. Rows show name, namespace (when more than one), a status and age.
+  - The CronJobs list footer opens CronJob analytics ([T1](../cron-timeline/spec.md)).
 - **B3.** Clicking a row opens it, expands its children and collapses other rows; the chevron toggles. Children:
   - Deployment → its Pods: the Pod's ReplicaSet owner is named `<deployment>-<pod-template-hash>`.
   - StatefulSet → its Pods, by `ownerReferences`.

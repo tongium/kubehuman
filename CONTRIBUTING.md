@@ -25,7 +25,7 @@ Requirements: see [Install from source](./README.md#install-from-source).
 `crates/kubehuman/assets/app-icon/`: `icon-1024.png` (set as the Dock icon at launch) and `AppIcon.icns` (used by the app bundle). Artwork generated with the grok CLI's `image_gen`, then masked to the macOS icon grid (824px tile on 1024px).
 
 ## Homebrew formula
-[`Formula/kubehuman.rb`](./Formula/kubehuman.rb) builds from source and installs the binary plus `kubehuman.app`. This repo is its own tap.
+[`Formula/kubehuman.rb`](./Formula/kubehuman.rb) builds from source and installs the binary plus `KubeHuman.app`. This repo is its own tap.
 
 To release a stable version:
 1. Bump `version` in the root `Cargo.toml`, commit, then tag and push: `git tag v0.1.0 && git push origin main v0.1.0`.

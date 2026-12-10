@@ -400,6 +400,31 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     })?;
     wait(200).await;
     shot("b5-cronjobs", cx)?;
+    // Cron-timeline T1–T7: the footer icon opens the day timeline; All adds suspended ones.
+    handle.update(cx, |v, w, cx| v.open_popover(Popover::CronTimeline, w, cx))?;
+    wait(300).await;
+    shot("t1-cron-timeline", cx)?;
+    handle.update(cx, |v, _, cx| {
+        // Timeline tab: all CronJobs, lanes.
+        v.cron_timeline.tab = crate::cron_timeline::CronTab::Timeline;
+        v.cron_timeline.filter = crate::cron_timeline::CronFilter::All;
+        // T11: most frequent first.
+        v.cron_timeline.sort = kh_core::cron::LaneSort::Frequency;
+        cx.notify();
+    })?;
+    wait(200).await;
+    shot("t7-cron-all", cx)?;
+    // T11: longest runs first, with each lane's mean duration.
+    handle.update(cx, |v, _, cx| {
+        v.cron_timeline.sort = kh_core::cron::LaneSort::Duration;
+        cx.notify();
+    })?;
+    wait(200).await;
+    shot("t8-cron-duration", cx)?;
+    handle.update(cx, |v, w, cx| {
+        v.close_popover(w, cx);
+        v.cron_timeline = Default::default();
+    })?;
     handle.update(cx, |v, w, cx| v.show_page(Page::Services, w, cx))?;
     wait(1200).await;
     handle.update(

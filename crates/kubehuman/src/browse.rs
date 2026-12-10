@@ -585,7 +585,7 @@ impl KubeHuman {
             .into_any_element()
     }
 
-    fn list_column(&self, t: &Theme) -> Div {
+    fn list_column(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -599,18 +599,25 @@ impl KubeHuman {
                     .p(px(10.))
                     .border_b_1()
                     .border_color(t.border)
-                    .child(search_box(
-                        t,
-                        self.list_filter.clone().into_any_element(),
-                        30.,
-                    )),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        search_box(t, self.list_filter.clone().into_any_element(), 30.)
+                            .flex_1()
+                            .min_w(px(0.)),
+                    )
+                    // Cron-timeline T1: analytics sits next to the filter it honours.
+                    .when(self.page == Page::CronJobs, |d| {
+                        d.child(self.cron_timeline_button(t, cx))
+                    }),
             )
     }
 
     fn render_object_list(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let types = self.visible_types();
         let Some(primary) = types.first().cloned() else {
-            return self.list_column(t).into_any_element();
+            return self.list_column(t, cx).into_any_element();
         };
         let list = self.list_state(&primary);
         let rows = self.browse_rows(cx).len();
@@ -696,7 +703,7 @@ impl KubeHuman {
             ));
         }
 
-        self.list_column(t)
+        self.list_column(t, cx)
             // Usage U3: sort Nodes by CPU or memory.
             .when(self.page == Page::Nodes, |d| {
                 d.child(
@@ -1015,7 +1022,7 @@ impl KubeHuman {
             ),
             _ => format!("{count} type{}", if count == 1 { "" } else { "s" }),
         };
-        self.list_column(t)
+        self.list_column(t, cx)
             .child(body)
             .child(footer(t, foot))
             .into_any_element()
@@ -1312,7 +1319,12 @@ fn status_chip(t: &Theme, s: &Status) -> Div {
         })
 }
 
-fn tab_button(t: &Theme, id: &'static str, label: &'static str, active: bool) -> Stateful<Div> {
+pub(crate) fn tab_button(
+    t: &Theme,
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(10.))
