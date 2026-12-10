@@ -76,6 +76,11 @@ To update: `git pull`, then build and install again.
 
 The **Go** menu lists every page and command. **Help** has the macOS menu search.
 
+- **Namespaces:** ⇧⌘N picks the namespaces kubehuman shows, remembered per context. kubehuman never edits your kubeconfig, so to change a context's default namespace, use kubectl and restart kubehuman:
+  ```sh
+  kubectl config set-context --current --namespace=my-namespace
+  ```
+  The kubeconfig default only applies to a context you haven't picked namespaces for yet. Otherwise, pick it again with ⇧⌘N.
 - Cloud logins (EKS, GKE, AKS, OIDC) work if their plugin (`aws`, `gke-gcloud-auth-plugin`, `kubelogin`…) is on your shell's `PATH`.
 - Data is a snapshot. Press ⌘R to refresh, or turn on auto-refresh in Settings.
 - Settings are saved in `~/Library/Application Support/kubehuman/settings.json`. Secret values are never saved.
