@@ -41,6 +41,53 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     handle.update(cx, open(Page::Nodes, ResType::nodes(), "/node-b", None))?;
     wait(300).await;
     shot("b1-nodes", cx)?;
+    // Usage (U1–U7): Nodes columns and sort, a Node's pods, Top pods.
+    handle.update(cx, |v, _, cx| {
+        v.set_node_sort(Some(kh_core::usage::SortBy::Cpu), cx);
+        v.open_object(ResType::nodes(), "/node-a".into(), cx);
+    })?;
+    wait(1200).await;
+    handle.update(cx, |v, _, _| {
+        let n = v
+            .node_pods
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("node pods should load"))?;
+        anyhow::ensure!(
+            n.pods.len() == 4 && n.metrics.len() == 5,
+            "node-a has 4 pods (got {}) and 5 pod metrics (got {})",
+            n.pods.len(),
+            n.metrics.len()
+        );
+        Ok(())
+    })??;
+    shot("u1-node", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.detail_scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(-2000.)));
+        cx.notify();
+    })?;
+    wait(300).await;
+    shot("u2-node-pods", cx)?;
+    handle.update(cx, |v, w, cx| v.show_page(Page::TopPods, w, cx))?;
+    wait(1200).await;
+    shot("u3-top-pods", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.set_usage_sort(kh_core::usage::SortBy::Memory, cx);
+        v.open_object(
+            ResType::pods(),
+            "payments/payments-api-7f9c6-xk2lp".into(),
+            cx,
+        );
+        v.ensure_visible(cx);
+    })?;
+    wait(800).await;
+    handle.update(cx, |v, _, cx| {
+        v.detail_scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(-2000.)));
+        cx.notify();
+    })?;
+    wait(300).await;
+    shot("u4-top-pods-open", cx)?;
     handle.update(cx, |v, w, cx| v.show_page(Page::Deployments, w, cx))?;
     wait(1200).await;
     handle.update(

@@ -74,6 +74,8 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Nodes,
+    /// Usage U6.
+    TopPods,
     Deployments,
     StatefulSets,
     CronJobs,
@@ -200,6 +202,11 @@ pub struct KubeHuman {
     pub(crate) log_scroll: UniformListScrollHandle,
     pub(crate) log_seq: u64,
 
+    // Resource usage (usage spec).
+    pub(crate) node_pods: Option<crate::usage::NodePods>,
+    pub(crate) node_sort: Option<kh_core::usage::SortBy>,
+    pub(crate) usage_sort: kh_core::usage::SortBy,
+
     pub(crate) detail_scroll: ScrollHandle,
     pub(crate) selection: Option<TextSelection>,
 
@@ -293,6 +300,9 @@ impl KubeHuman {
             log_filter,
             log_scroll: UniformListScrollHandle::new(),
             log_seq: 0,
+            node_pods: None,
+            node_sort: None,
+            usage_sort: Default::default(),
             detail_scroll: ScrollHandle::new(),
             selection: None,
             popover: None,
@@ -353,7 +363,7 @@ impl KubeHuman {
         self.expanded.clear();
         self.custom_type = None;
         self.context = Some(name.clone());
-        self.sync_logs(cx);
+        self.sync_open(cx);
         if !self.states.contains_key(&name) {
             let default_ns = self
                 .configs
@@ -740,11 +750,12 @@ impl KubeHuman {
             self.expanded.clear();
             self.custom_type = None;
             self.page = page;
-            self.sync_logs(cx);
+            self.sync_open(cx);
             let placeholder = match page {
                 Page::Secrets => "Filter secrets",
                 Page::ConfigMaps => "Filter ConfigMaps",
                 Page::CustomResources => "Filter types",
+                Page::TopPods => "Filter pods",
                 _ => "Filter by name",
             };
             self.list_filter.update(cx, |i, cx| {
@@ -766,7 +777,7 @@ impl KubeHuman {
         self.selection = None;
         if self.page == Page::Search {
             self.browse_open = None;
-            self.sync_logs(cx);
+            self.sync_open(cx);
         }
         let slot = match self.page {
             Page::Search => &mut self.search_open,
@@ -948,7 +959,7 @@ impl KubeHuman {
         self.search_in = scope;
         self.search_open = None;
         self.browse_open = None;
-        self.sync_logs(cx);
+        self.sync_open(cx);
         self.run_search(cx);
     }
 

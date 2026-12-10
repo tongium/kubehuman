@@ -166,7 +166,7 @@ impl KubeHuman {
             }
             return;
         }
-        for r in self.visible_types() {
+        for r in self.visible_types().into_iter().chain(self.usage_types()) {
             let need = self
                 .list_state(&r)
                 .is_none_or(|l| l.stale || (!l.loaded && !l.loading));
@@ -178,7 +178,10 @@ impl KubeHuman {
 
     /// B8: reload the visible kinds and mark the other cached lists stale.
     pub(crate) fn refresh_visible(&mut self, cx: &mut Context<Self>) {
-        let visible = self.visible_types();
+        let mut visible = self.visible_types();
+        visible.extend(self.usage_types());
+        // Usage U2: the open Node's pods reload too.
+        self.reload_node_pods(cx);
         let picking = self.page == Page::CustomResources && self.custom_type.is_none();
         if let Some(st) = self.state_mut() {
             for (r, l) in st.lists.iter_mut() {
@@ -244,6 +247,7 @@ impl KubeHuman {
             scope,
             res: res.clone(),
             fallback,
+            field_selector: None,
         };
         let mut rx = self.backend.list(&configs, req);
         let key = res.clone();
@@ -312,7 +316,7 @@ impl KubeHuman {
                     None => {}
                 }
                 // A Pod opened before its list arrived can start its logs now.
-                self.sync_logs(cx);
+                self.sync_open(cx);
             }
         }
         cx.notify();
@@ -385,7 +389,7 @@ impl KubeHuman {
             self.detail_scroll
                 .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         }
-        self.sync_logs(cx);
+        self.sync_open(cx);
         cx.notify();
     }
 
@@ -452,18 +456,29 @@ impl KubeHuman {
     pub(crate) fn set_detail_tab(&mut self, tab: DetailTab, cx: &mut Context<Self>) {
         self.detail_tab = tab;
         self.selection = None;
-        self.sync_logs(cx);
+        self.sync_open(cx);
         cx.notify();
+    }
+
+    /// Keeps per-object extras in step with the open object: a Node's pods (usage U4)
+    /// and a Pod's logs (logs L12).
+    pub(crate) fn sync_open(&mut self, cx: &mut Context<Self>) {
+        self.sync_node_pods(cx);
+        self.sync_logs(cx);
     }
 
     pub(crate) fn opened(&self) -> Option<(ResType, Arc<RawObject>)> {
         let open = self.browse_open.as_ref()?;
+        let found = |items: &[Arc<RawObject>]| items.iter().find(|o| o.key() == open.key).cloned();
         let obj = self
-            .list_state(&open.res)?
-            .items
-            .iter()
-            .find(|o| o.key() == open.key)?
-            .clone();
+            .list_state(&open.res)
+            .and_then(|l| found(&l.items))
+            // Usage U4: a pod opened from a Node's pod list.
+            .or_else(|| {
+                (open.res == ResType::pods())
+                    .then(|| self.node_pods.as_ref().and_then(|n| found(&n.pods)))
+                    .flatten()
+            })?;
         Some((open.res.clone(), obj))
     }
 
@@ -508,6 +523,9 @@ impl KubeHuman {
                     expanded: false,
                 }));
             }
+        }
+        if self.page == Page::Nodes {
+            self.sort_node_rows(&mut rows);
         }
         rows
     }
@@ -651,6 +669,16 @@ impl KubeHuman {
         }
 
         self.list_column(t)
+            // Usage U3: sort Nodes by CPU or memory.
+            .when(self.page == Page::Nodes, |d| {
+                d.child(
+                    div()
+                        .pt(px(8.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .child(self.render_node_sort(t, cx)),
+                )
+            })
             .when(self.page == Page::CustomResources, |d| {
                 d.child(
                     div()
@@ -815,6 +843,11 @@ impl KubeHuman {
                             .text_color(t.faint)
                             .child(meta.join(" · ")),
                     ),
+            )
+            .children(
+                (row.obj.kind == "Node")
+                    .then(|| self.node_row_usage(t, &row.obj))
+                    .flatten(),
             )
             .child(status_chip(t, &status))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1149,6 +1182,11 @@ impl KubeHuman {
                     .children(rows)
                     .into_any_element(),
             );
+        }
+        match obj.kind.as_str() {
+            "Node" => blocks.push(self.render_node_usage(t, obj, cx)),
+            "Pod" => blocks.push(self.render_pod_usage(t, obj)),
+            _ => {}
         }
         div().flex().flex_col().children(blocks).into_any_element()
     }

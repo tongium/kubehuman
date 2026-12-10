@@ -13,6 +13,7 @@ mod settings;
 mod shot;
 mod theme;
 mod ui;
+mod usage;
 mod view;
 
 use std::rc::Rc;

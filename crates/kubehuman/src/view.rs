@@ -546,6 +546,12 @@ impl KubeHuman {
                     .pb(px(10.))
                     .gap(px(1.))
                     .child(item("nav-nodes", ui::Icon::Server, "Nodes", Page::Nodes))
+                    .child(item(
+                        "nav-top-pods",
+                        ui::Icon::Gauge,
+                        "Top pods",
+                        Page::TopPods,
+                    ))
                     .child(rule())
                     .child(item(
                         "nav-deploy",
@@ -648,6 +654,7 @@ impl KubeHuman {
                 .render_store_page(Kind::ConfigMap, t, cx)
                 .into_any_element(),
             Page::Search => self.render_search_page(t, cx).into_any_element(),
+            Page::TopPods => self.render_top_pods(t, cx),
             _ => self.render_browse_page(t, cx),
         }
     }

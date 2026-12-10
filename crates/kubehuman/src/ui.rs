@@ -234,6 +234,7 @@ pub enum Icon {
     Puzzle,
     Close,
     Settings,
+    Gauge,
 }
 
 impl Icon {
@@ -254,6 +255,7 @@ impl Icon {
             Icon::Puzzle => "icons/puzzle.svg",
             Icon::Close => "icons/x.svg",
             Icon::Settings => "icons/sliders.svg",
+            Icon::Gauge => "icons/gauge.svg",
         }
     }
 }

@@ -29,6 +29,8 @@ pub struct ListRequest {
     pub res: ResType,
     /// Known namespaces, for the per-namespace fallback on 403 (R14).
     pub fallback: Vec<String>,
+    /// e.g. `spec.nodeName=node-a` (usage U4).
+    pub field_selector: Option<String>,
 }
 
 /// Where the custom resource types came from (B5).
@@ -113,7 +115,14 @@ fn api_resource(r: &ResType) -> ApiResource {
 async fn run_list(client: Client, req: ListRequest, tx: Tx) -> Result<(), KhError> {
     let ar = api_resource(&req.res);
     if !req.res.namespaced {
-        return match list_streamed(Api::all_with(client, &ar), &ar, &tx).await {
+        return match list_streamed(
+            Api::all_with(client, &ar),
+            &ar,
+            req.field_selector.as_deref(),
+            &tx,
+        )
+        .await
+        {
             Ok(()) => Ok(()),
             Err(e) if error::is_forbidden(&e) => {
                 send(&tx, ListEvent::NoAccess("*".into()));
@@ -125,8 +134,13 @@ async fn run_list(client: Client, req: ListRequest, tx: Tx) -> Result<(), KhErro
 
     let namespaces = match &req.scope {
         NamespaceScope::Selected(set) => set.iter().cloned().collect(),
-        NamespaceScope::All => match list_streamed(Api::all_with(client.clone(), &ar), &ar, &tx)
-            .await
+        NamespaceScope::All => match list_streamed(
+            Api::all_with(client.clone(), &ar),
+            &ar,
+            req.field_selector.as_deref(),
+            &tx,
+        )
+        .await
         {
             Ok(()) => return Ok(()),
             Err(e) if error::is_forbidden(&e) && !req.fallback.is_empty() => req.fallback.clone(),
@@ -142,9 +156,17 @@ async fn run_list(client: Client, req: ListRequest, tx: Tx) -> Result<(), KhErro
     let mut tasks = Vec::new();
     for ns in namespaces {
         let (client, sem, tx, ar) = (client.clone(), sem.clone(), tx.clone(), ar.clone());
+        let fs = req.field_selector.clone();
         tasks.push(tokio::spawn(async move {
             let _permit = sem.acquire_owned().await;
-            match list_streamed(Api::namespaced_with(client, &ns, &ar), &ar, &tx).await {
+            match list_streamed(
+                Api::namespaced_with(client, &ns, &ar),
+                &ar,
+                fs.as_deref(),
+                &tx,
+            )
+            .await
+            {
                 Ok(()) => {}
                 Err(e) if error::is_forbidden(&e) => {
                     send(&tx, ListEvent::NoAccess(ns));
@@ -167,6 +189,7 @@ async fn run_list(client: Client, req: ListRequest, tx: Tx) -> Result<(), KhErro
 async fn list_streamed(
     api: Api<DynamicObject>,
     ar: &ApiResource,
+    field_selector: Option<&str>,
     tx: &Tx,
 ) -> Result<(), kube::Error> {
     let mut token: Option<String> = None;
@@ -174,6 +197,9 @@ async fn list_streamed(
         let mut lp = ListParams::default().limit(PAGE_SIZE);
         if let Some(t) = &token {
             lp = lp.continue_token(t);
+        }
+        if let Some(fs) = field_selector {
+            lp = lp.fields(fs);
         }
         let page = api.list(&lp).await?;
         token = page.metadata.continue_.clone().filter(|t| !t.is_empty());

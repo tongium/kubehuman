@@ -9,7 +9,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
 
   | Section | Items |
   |---|---|
-  | Cluster | Nodes |
+  | Cluster | Nodes, Top pods ([usage U6](../usage/spec.md)) |
   | Workloads | Deployments, StatefulSets, CronJobs |
   | Config | ConfigMaps, Secrets |
   | Network | Services |

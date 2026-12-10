@@ -8,6 +8,7 @@ pub mod scope;
 pub mod search;
 pub mod snapshot;
 pub mod text;
+pub mod usage;
 pub mod value;
 pub mod yaml_syntax;
 
