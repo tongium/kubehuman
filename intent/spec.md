@@ -49,6 +49,9 @@ Browsing resources: [browse/spec.md](./browse/spec.md).
 ### Safety
 - **R16.** When the scope is all namespaces, secrets aren't fetched until the user confirms ("Load all secrets"). Other kinds load as usual. Resolves concern 5.
 
+### Distribution
+- **R18.** Users can install it on macOS with Homebrew or build it from source, and launch it as an app (Launchpad, Spotlight, Dock) or from a terminal.
+
 ## Design
 - **Stack:**
   - Rust and [GPUI](https://gpui.rs/) `=0.3.0` from crates.io, with `gpui_platform` feature `runtime_shaders` (no Xcode Metal toolchain needed). No component library: `gpui-component` targets a different GPUI fork. The text input is adapted from GPUI's `input` example;
@@ -78,6 +81,9 @@ Browsing resources: [browse/spec.md](./browse/spec.md).
   - Copying uses GPUI's clipboard API.
   - On macOS, copied values get the concealed-type marker so clipboard managers can skip them. This is written with AppKit directly, since GPUI's clipboard can't set it.
   - An optional auto-clear after 30s, set in Settings. **Off by default** (resolves concern 4). It only clears if nothing else was copied since.
+- **Distribution (R18):**
+  - `scripts/bundle-macos.sh` wraps the binary in an ad-hoc signed `kubehuman.app` (Info.plist plus `AppIcon.icns`).
+  - `Formula/kubehuman.rb`: a Homebrew formula that builds from source with `cargo install --locked` and installs the binary and the app. The repo is its own tap. Building from source avoids notarization, which a prebuilt app or cask would need.
 - **Persistence:** only a settings file (`~/Library/Application Support/kubehuman/settings.json`), holding the namespace filter per context, the auto-clear toggle and the auto-refresh interval. It never holds values. `tracing` logs never include values.
 - **Errors (R4):** exec-plugin failures show only the command name, exit status and stderr, never stdout (it carries the token).
 - **UI:** top bar (context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (search field, then kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch.

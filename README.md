@@ -1,28 +1,75 @@
 # kubehuman
 
-A read-only Kubernetes desktop viewer for humans. See [intent](intent/intent.md) and [spec](intent/spec.md).
+A read-only Kubernetes desktop app for macOS. Answer everyday cluster questions in seconds, without `kubectl`.
 
-## Build and run
+- **Read secrets:** values decoded and masked until you reveal them. Copy a value without revealing it.
+- **Search config:** find a key or value across ConfigMaps, Secrets and env vars, and see which workloads use it.
+- **Browse resources:** workloads, config, network and more, and how they relate.
+- **Switch cluster and namespace:** pick any context from your kubeconfig.
+
+**Safe by design:**
+- Read-only: it only reads from the API and never changes your kubeconfig or `kubectl`'s current context.
+- Uses your own kubeconfig identity and permissions. Nothing is installed in the cluster.
+- Secret values stay in memory only: never written to disk or logs, never sent anywhere.
+
+## Install
+
+### Homebrew
+```sh
+brew tap tongium/kubehuman https://github.com/tongium/kubehuman
+brew install --HEAD kubehuman
+```
+
+- Builds from source, so it takes a few minutes. Homebrew installs Rust for the build. Needs the Xcode command-line tools (`xcode-select --install`).
+- `--HEAD` builds the latest `main`. Once a release is tagged, drop `--HEAD`.
+- Add the app to Launchpad, Spotlight and the Dock:
+  ```sh
+  ln -sf "$(brew --prefix kubehuman)/kubehuman.app" ~/Applications/kubehuman.app
+  ```
+
 | Task | Command |
 |---|---|
-| Run | `cargo run -p kubehuman --release` |
-| Check | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
+| Update | `brew upgrade --fetch-HEAD kubehuman` |
+| Uninstall | `brew uninstall kubehuman && rm -f ~/Applications/kubehuman.app && brew untap tongium/kubehuman` |
 
-- Needs Rust 1.95+ and macOS with Xcode command-line tools. No Metal toolchain is needed (`runtime_shaders`).
-- Uses your kubeconfig (`KUBECONFIG` or `~/.kube/config`), read-only.
+### From source
+Requirements:
+- macOS 12 or later;
+- Xcode command-line tools: `xcode-select --install`;
+- Rust 1.95 or later: [rustup.rs](https://rustup.rs), or `rustup update`.
 
-## Crates
-| Crate | Role |
+```sh
+git clone https://github.com/tongium/kubehuman.git
+cd kubehuman
+cargo build --release -p kubehuman
+```
+
+Then either:
+- run it: `./target/release/kubehuman`;
+- install the app: `scripts/bundle-macos.sh target/release/kubehuman ~/Applications`, then open **kubehuman** from Launchpad or Spotlight;
+- or install the command: `cargo install --path crates/kubehuman --locked`, then run `kubehuman`.
+
+To update: `git pull`, then build and install again.
+
+## Use
+1. Make sure `kubectl` can reach your cluster. kubehuman reads the same kubeconfig: `KUBECONFIG`, or `~/.kube/config`.
+2. Open kubehuman. It starts on your current context and namespace.
+
+| Shortcut | Action |
 |---|---|
-| `kh-core` | Models, namespace scope, search, usage map, browse summaries and YAML. No I/O. |
-| `kh-kube` | kubeconfig, cached clients, paginated typed and dynamic lists on tokio. |
-| `kubehuman` | The GPUI app. |
+| ⌘K | Switch context |
+| ⇧⌘N | Choose namespaces |
+| ⌘1 | Secrets |
+| ⌘F | Search |
+| ⌘R | Refresh |
+| ⌘, | Settings |
 
-## Dev screenshots
-`--features screenshot` drives the UI through scripted states and saves PNGs to `$KH_SHOT_DIR`. Run it against a mock cluster only, with `KH_CONFIG_DIR` set to a temp dir so your settings aren't touched.
+- Cloud logins (EKS, GKE, AKS, OIDC) work if their plugin (`aws`, `gke-gcloud-auth-plugin`, `kubelogin`…) is on your shell's `PATH`.
+- Data is a snapshot. Press ⌘R to refresh, or turn on auto-refresh in Settings.
+- Settings are saved in `~/Library/Application Support/kubehuman/settings.json`. Secret values are never saved.
 
-## App icon
-`crates/kubehuman/assets/app-icon/`: `icon-1024.png` (set as the Dock icon at launch) and `AppIcon.icns` for a future `.app` bundle. Artwork generated with the grok CLI's `image_gen`, then masked to the macOS icon grid (824px tile on 1024px).
+## Contributing
+See [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 Apache-2.0. See [LICENSE.md](./LICENSE.md).
