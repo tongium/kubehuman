@@ -49,6 +49,7 @@ Read-only Kubernetes for macOS. Answer everyday cluster questions in seconds, wi
 ### Homebrew
 ```sh
 brew tap tongium/kubehuman https://github.com/tongium/kubehuman
+brew trust tongium/kubehuman
 brew install kubehuman
 ln -sf "$(brew --prefix kubehuman)/KubeHuman.app" ~/Applications/KubeHuman.app
 ```
