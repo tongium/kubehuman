@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::text::age;
+use crate::text::{age, duration};
 
 /// A listable resource type (like kube's `ApiResource`, without the client).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -446,6 +446,7 @@ struct Condition {
     status: String,
     reason: Option<String>,
     message: Option<String>,
+    last_transition: Option<i64>,
 }
 
 fn conditions(b: &Value) -> Vec<Condition> {
@@ -457,6 +458,7 @@ fn conditions(b: &Value) -> Vec<Condition> {
                 status: str_at(c, &["status"]).unwrap_or("Unknown").to_string(),
                 reason: str_at(c, &["reason"]).map(String::from),
                 message: str_at(c, &["message"]).map(String::from),
+                last_transition: str_at(c, &["lastTransitionTime"]).and_then(parse_time),
             })
         })
         .collect()
@@ -649,6 +651,7 @@ pub fn summary(o: &RawObject, now: i64) -> Summary {
             };
             field("Started", at("startTime"));
             field("Finished", at("completionTime"));
+            field("Duration", job_duration(o, now).map(|d| d.label()));
             sections.extend(containers_section(
                 "Images",
                 b.pointer("/spec/template/spec"),
@@ -771,6 +774,47 @@ pub fn summary(o: &RawObject, now: i64) -> Summary {
         status: row_status(o),
         fields,
         sections,
+    }
+}
+
+/// B10: how long a Job ran, or has run so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobDuration {
+    pub secs: i64,
+    pub running: bool,
+}
+
+impl JobDuration {
+    pub fn label(self) -> String {
+        if self.running {
+            format!("{} (running)", duration(self.secs))
+        } else {
+            duration(self.secs)
+        }
+    }
+}
+
+/// B10: start to completion, or to the Failed condition; else start to now while active.
+pub fn job_duration(o: &RawObject, now: i64) -> Option<JobDuration> {
+    let b = &o.body;
+    let start = str_at(b, &["status", "startTime"]).and_then(parse_time)?;
+    let failed_at = conditions(b)
+        .into_iter()
+        .find(|c| c.kind == "Failed" && c.status == "True")
+        .and_then(|c| c.last_transition);
+    let end = str_at(b, &["status", "completionTime"])
+        .and_then(parse_time)
+        .or(failed_at);
+    match end {
+        Some(end) => Some(JobDuration {
+            secs: end - start,
+            running: false,
+        }),
+        // Not finished and nothing running (suspended): no duration to show.
+        None => (int_at(b, &["status", "active"]).unwrap_or(0) > 0).then_some(JobDuration {
+            secs: now - start,
+            running: true,
+        }),
     }
 }
 
@@ -988,6 +1032,26 @@ mod tests {
         );
         assert_eq!(d(json!({"replicas":2}), json!({})).health, Health::Bad);
         assert_eq!(d(json!({"replicas":0}), json!({})).text, "Scaled to 0");
+    }
+
+    #[test]
+    fn job_durations() {
+        let job = |status: Value| obj(json!({"metadata": {"name": "j"}, "status": status}), "Job");
+        let t0 = parse_time("2026-01-01T00:00:00Z").unwrap();
+        let done = job(json!({"startTime": "2026-01-01T00:00:00Z",
+            "completionTime": "2026-01-01T00:02:10Z"}));
+        assert_eq!(job_duration(&done, t0 + 999).unwrap().label(), "2m 10s");
+        let failed = job(json!({"startTime": "2026-01-01T00:00:00Z", "conditions": [
+            {"type": "Failed", "status": "True", "lastTransitionTime": "2026-01-01T00:00:45Z"}]}));
+        assert_eq!(job_duration(&failed, t0 + 999).unwrap().label(), "45s");
+        let running = job(json!({"startTime": "2026-01-01T00:00:00Z", "active": 1}));
+        assert_eq!(
+            job_duration(&running, t0 + 65).unwrap().label(),
+            "1m 5s (running)"
+        );
+        let suspended = job(json!({"startTime": "2026-01-01T00:00:00Z"}));
+        assert_eq!(job_duration(&suspended, t0 + 65), None);
+        assert_eq!(job_duration(&job(json!({})), t0), None);
     }
 
     #[test]

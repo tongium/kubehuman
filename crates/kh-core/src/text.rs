@@ -82,6 +82,24 @@ pub fn age(from_unix: i64, now_unix: i64) -> String {
     }
 }
 
+/// A duration with two units, for Jobs (B10): `45s`, `2m 10s`, `1h 5m`, `3d 4h`.
+pub fn duration(secs: i64) -> String {
+    let s = secs.max(0);
+    let two = |big: i64, unit: &str, small: i64, small_unit: &str| {
+        if small == 0 {
+            format!("{big}{unit}")
+        } else {
+            format!("{big}{unit} {small}{small_unit}")
+        }
+    };
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => two(s / 60, "m", s % 60, "s"),
+        3600..86_400 => two(s / 3600, "h", s % 3600 / 60, "m"),
+        _ => two(s / 86_400, "d", s % 86_400 / 3600, "h"),
+    }
+}
+
 pub fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -119,5 +137,15 @@ mod tests {
         assert_eq!(age(0, 7200), "2h");
         assert_eq!(age(0, 86_400 * 3), "3d");
         assert_eq!(age(10, 0), "0s");
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(duration(7), "7s");
+        assert_eq!(duration(130), "2m 10s");
+        assert_eq!(duration(120), "2m");
+        assert_eq!(duration(3900), "1h 5m");
+        assert_eq!(duration(86_400 * 3 + 4 * 3600 + 59), "3d 4h");
+        assert_eq!(duration(-5), "0s");
     }
 }

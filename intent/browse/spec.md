@@ -35,12 +35,13 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   | Node | Ready, roles, version, IPs, OS, runtime, capacity, taints, conditions |
   | Deployment, StatefulSet | ready/desired, images, strategy or service, selector, conditions |
   | CronJob | schedule, suspended, last run, active Jobs, images |
-  | Job | succeeded/completions, failed, start and finish |
+  | Job | succeeded/completions, failed, start and finish, duration |
   | Pod | kubectl-style status (e.g. CrashLoopBackOff, OOMKilled, Terminating), ready, restarts, node, IP, containers with state and last termination |
   | Service | type, cluster IP, external address, ports, selector |
   | Custom | API version, conditions if any |
 
   All kinds also show namespace, age, owner and labels.
+- **B10.** A Job's duration runs from `status.startTime` to `completionTime`, or, for a failed Job, to its Failed condition's `lastTransitionTime`. A Job still running shows the time so far, marked "running". Job rows under a CronJob show it too, e.g. `2m 10s`.
 
 ### Loading
 - **B7.** A page's kinds load when it's first opened, and stay cached per context.

@@ -780,6 +780,12 @@ impl KubeHuman {
         {
             meta.push(sched.to_string());
         }
+        // B10: how long a Job ran.
+        if row.obj.kind == "Job"
+            && let Some(d) = browse::job_duration(&row.obj, now)
+        {
+            meta.push(d.label());
+        }
         if row.expandable {
             meta.push(match (row.kids, row.res.kind.as_str()) {
                 (1, "CronJob") => "1 job".into(),
