@@ -25,6 +25,8 @@ pub struct Columns {
     pub sidebar: f32,
     pub list: f32,
     pub results: f32,
+    /// Logs L8: the line inspector's height.
+    pub log_inspector: f32,
 }
 
 impl Default for Columns {
@@ -33,16 +35,25 @@ impl Default for Columns {
             sidebar: 200.,
             list: 330.,
             results: 520.,
+            log_inspector: 220.,
         }
     }
 }
 
-/// A draggable column edge.
+/// A draggable pane edge: column widths, and the log inspector's height.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
     Sidebar,
     List,
     Results,
+    LogInspector,
+}
+
+impl Column {
+    /// The inspector's edge is on top, so it moves up and down and grows upward.
+    pub fn vertical(self) -> bool {
+        self == Column::LogInspector
+    }
 }
 
 impl Columns {
@@ -51,6 +62,7 @@ impl Columns {
             Column::Sidebar => self.sidebar,
             Column::List => self.list,
             Column::Results => self.results,
+            Column::LogInspector => self.log_inspector,
         }
     }
 
@@ -60,12 +72,14 @@ impl Columns {
             Column::Sidebar => (160., 320.),
             Column::List => (240., 720.),
             Column::Results => (320., 960.),
+            Column::LogInspector => (100., 640.),
         };
         let w = w.clamp(min, max).round();
         match c {
             Column::Sidebar => self.sidebar = w,
             Column::List => self.list = w,
             Column::Results => self.results = w,
+            Column::LogInspector => self.log_inspector = w,
         }
     }
 }

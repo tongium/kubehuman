@@ -483,13 +483,19 @@ impl KubeHuman {
         }
     }
 
-    pub fn start_resize(&mut self, col: Column, x: f32) {
-        self.resizing = Some((col, x, self.settings.columns.get(col)));
+    /// `at` is the pointer's x, or its y for a vertical edge.
+    pub fn start_resize(&mut self, col: Column, at: f32) {
+        self.resizing = Some((col, at, self.settings.columns.get(col)));
     }
 
-    pub fn drag_resize(&mut self, x: f32, cx: &mut Context<Self>) {
-        if let Some((col, x0, w0)) = self.resizing {
-            self.settings.columns.set(col, w0 + x - x0);
+    pub fn drag_resize(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        if let Some((col, from, w0)) = self.resizing {
+            let w = if col.vertical() {
+                w0 - (f32::from(at.y) - from)
+            } else {
+                w0 + f32::from(at.x) - from
+            };
+            self.settings.columns.set(col, w);
             cx.notify();
         }
     }

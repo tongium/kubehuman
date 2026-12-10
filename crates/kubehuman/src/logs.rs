@@ -563,8 +563,10 @@ impl KubeHuman {
             div()
                 .flex()
                 .flex_col()
-                .flex_none()
-                .h(px(220.))
+                // Its set height, giving way when the pane is short so the lines stay visible.
+                .flex_shrink(1.)
+                .min_h(px(60.))
+                .h(px(self.settings.columns.log_inspector))
                 .border_t_1()
                 .border_color(t.border_strong)
                 .bg(t.surface)
@@ -612,6 +614,8 @@ impl KubeHuman {
                         )),
                 )
         });
+        // L8: the inspector's top edge sets its height.
+        let edge = inspector.is_some().then(|| self.row_splitter(t, cx));
 
         div()
             .flex()
@@ -630,7 +634,8 @@ impl KubeHuman {
                         .child(e.message.clone()),
                 )
             })
-            .child(div().flex().flex_col().flex_1().min_h(px(0.)).child(body))
+            .child(div().flex().flex_col().flex_1().min_h(px(120.)).child(body))
+            .children(edge)
             .children(inspector)
             .into_any_element()
     }
@@ -664,7 +669,17 @@ fn log_row(
         text.push('=');
         text.push_str(v);
     }
-    let text = text.replace(['\n', '\t'], " ");
+    // One byte for one, so highlight ranges stay put: control bytes (`\x00` in Kong's
+    // escaped requests) show as spaces.
+    let text: String = text
+        .chars()
+        .map(|c| match c {
+            // C1 controls take two bytes, like a no-break space.
+            c if c.is_control() && c.len_utf8() == 1 => ' ',
+            c if c.is_control() => '\u{a0}',
+            c => c,
+        })
+        .collect();
     let line_colour = match (line.json, line.level) {
         (false, Some(Level::Error)) => t.danger,
         (false, Some(Level::Warn)) => t.warn,

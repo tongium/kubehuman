@@ -190,7 +190,7 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     let w = handle.update(cx, |v, _, cx| {
         let w = v.settings.columns.list;
         v.start_resize(crate::settings::Column::List, 500.);
-        v.drag_resize(650., cx);
+        v.drag_resize(gpui::point(gpui::px(650.), gpui::px(0.)), cx);
         w
     })?;
     wait(200).await;
@@ -275,6 +275,17 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
         }
         cx.notify();
     })?;
+    // L8: dragging the inspector's top edge up 160px makes it taller.
+    handle.update(cx, |v, _, cx| {
+        let col = crate::settings::Column::LogInspector;
+        let before = v.settings.columns.get(col);
+        v.start_resize(col, 900.);
+        v.drag_resize(gpui::point(gpui::px(0.), gpui::px(740.)), cx);
+        v.resizing = None;
+        let after = v.settings.columns.get(col);
+        anyhow::ensure!(after == before + 160., "inspector {before} → {after}");
+        Ok(())
+    })??;
     wait(300).await;
     shot("l2-inspector", cx)?;
     handle.update(cx, |v, _, cx| {

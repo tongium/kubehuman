@@ -19,7 +19,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
   - the message,
   - the other fields as dim `key=value`.
 
-  Clicking a line opens it in an inspector under the list: pretty, syntax-coloured JSON for JSON lines, the raw text otherwise. Recognised keys:
+  Clicking a line opens it in an inspector under the list: pretty, syntax-coloured JSON for JSON lines, the raw text otherwise. Its top edge drags to set its height (100–640px, saved like column widths; double-click resets). In a short window it gives way so at least 120px of lines stay visible. Recognised keys:
 
   | Field | Keys, first match wins |
   |---|---|
@@ -27,7 +27,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
   | Level | `level`, `lvl`, `severity`, `levelname`, `log.level` |
   | Time | `time`, `ts`, `timestamp`, `@timestamp`, `t` |
 
-  If the JSON has its own time, it replaces the API's time in L7.
+  If the JSON has its own time, it replaces the API's time in L7. Lines that escape bytes as `\xHH` (nginx, Kong) count as JSON too.
 - **L9.** **Plain lines** are shown as they are. A level word near the start (`ERROR`, `WARN`, `INFO`, `DEBUG`, any case, also `E`/`W`/`I` klog prefixes) colours the line.
 - **L10.** A filter field shows only lines containing the text (case-insensitive), with a match count. Level chips (All, Error, Warn, Info, Debug) appear when levels were detected.
 - **L11.** Clicking a line selects it; ⌘C or the inspector's copy button copies it raw. Text in the inspector can be partly selected (R17). **Copy all** copies the shown lines as raw text.

@@ -101,10 +101,7 @@ pub fn parse_line(line: &str) -> LogLine {
 
 /// Parses the container's own text: JSON object (L8) or plain (L9).
 pub fn parse_content(content: &str) -> LogLine {
-    let trimmed = content.trim();
-    if trimmed.starts_with('{')
-        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed)
-    {
+    if let Some(map) = json_object(content) {
         return parse_json(map, content);
     }
     LogLine {
@@ -267,8 +264,59 @@ pub fn parse_rfc3339_millis(s: &str) -> Option<i64> {
 
 /// L8: a JSON line as pretty JSON, for the inspector.
 pub fn pretty_json(raw: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(raw.trim()).ok()?;
-    serde_json::to_string_pretty(&v).ok()
+    serde_json::to_string_pretty(&json_object(raw)?).ok()
+}
+
+/// L8: a line that's a JSON object, also when it escapes bytes as `\xHH` like nginx and
+/// Kong do, which strict JSON doesn't allow.
+fn json_object(line: &str) -> Option<Map<String, Value>> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let parse = |s: &str| match serde_json::from_str::<Value>(s) {
+        Ok(Value::Object(map)) => Some(map),
+        _ => None,
+    };
+    parse(trimmed).or_else(|| {
+        trimmed
+            .contains("\\x")
+            .then(|| hex_escapes_to_unicode(trimmed))
+            .and_then(|s| parse(&s))
+    })
+}
+
+/// `\xHH` → `\u00HH`, leaving escaped backslashes (`\\x`) alone.
+fn hex_escapes_to_unicode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            Some('x') => {
+                let mut ahead = chars.clone();
+                ahead.next();
+                let hex: String = ahead.by_ref().take(2).collect();
+                if hex.len() == 2 && hex.chars().all(|h| h.is_ascii_hexdigit()) {
+                    out.push_str("\\u00");
+                    out.push_str(&hex);
+                    chars = ahead;
+                } else {
+                    out.push(c);
+                }
+            }
+            Some(_) => {
+                // Any other escape, including `\\`, passes through whole.
+                out.push(c);
+                out.extend(chars.next());
+            }
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// Syntax tokens for pretty JSON, reusing the YAML colours (keys, strings, numbers,
@@ -364,6 +412,25 @@ mod tests {
                 ("user".to_string(), r#"{"id":7}"#.to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn nginx_hex_escapes_still_read_as_json() {
+        let kong = r#"{"severity":"info","status":400,"uri":"/kong_error_handler","request":"\x00\xA4\xFFSMBr\x00","path":"C:\\x41"}"#;
+        let l = parse_content(kong);
+        assert!(l.json, "should be JSON");
+        assert_eq!(l.level, Some(Level::Info));
+        let req = l
+            .fields
+            .iter()
+            .find(|(k, _)| k == "request")
+            .map(|(_, v)| v);
+        assert_eq!(req.map(String::as_str), Some("\u{0}¤ÿSMBr\u{0}"));
+        // An escaped backslash before x isn't a hex escape.
+        let path = l.fields.iter().find(|(k, _)| k == "path").map(|(_, v)| v);
+        assert_eq!(path.map(String::as_str), Some("C:\\x41"));
+        assert!(pretty_json(kong).is_some());
+        assert!(!parse_content(r#"{"a":"\xZZ"}"#).json);
     }
 
     #[test]

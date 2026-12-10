@@ -88,7 +88,7 @@ impl Render for KubeHuman {
                 }
                 if this.resizing.is_some() {
                     if ev.pressed_button == Some(MouseButton::Left) {
-                        this.drag_resize(f32::from(ev.position.x), cx);
+                        this.drag_resize(ev.position, cx);
                     } else {
                         this.end_resize();
                     }
@@ -424,6 +424,7 @@ impl KubeHuman {
                     Column::Sidebar => "split-sidebar",
                     Column::List => "split-list",
                     Column::Results => "split-results",
+                    Column::LogInspector => "split-log-inspector",
                 })
                 .absolute()
                 .top_0()
@@ -454,6 +455,52 @@ impl KubeHuman {
                             this.settings.save();
                         } else {
                             this.start_resize(col, f32::from(ev.position.x));
+                        }
+                        cx.notify();
+                    }),
+                ),
+        )
+    }
+
+    /// The log inspector's top edge (logs L8): drag to set its height, double-click resets.
+    pub(crate) fn row_splitter(
+        &self,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let col = Column::LogInspector;
+        let active = self.resizing.is_some_and(|(c, _, _)| c == col);
+        let accent = t.accent;
+        div().relative().flex_none().h(px(0.)).w_full().child(
+            div()
+                .id("split-log-inspector")
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(-3.))
+                .h(px(6.))
+                .cursor(CursorStyle::ResizeUpDown)
+                .group("row-splitter")
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(2.))
+                        .h(px(1.))
+                        .when(active, |d| d.bg(accent))
+                        .group_hover("row-splitter", move |s| s.bg(accent)),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count >= 2 {
+                            let d = crate::settings::Columns::default().get(col);
+                            this.settings.columns.set(col, d);
+                            this.settings.save();
+                        } else {
+                            this.start_resize(col, f32::from(ev.position.y));
                         }
                         cx.notify();
                     }),
