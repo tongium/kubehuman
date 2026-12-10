@@ -621,7 +621,7 @@ impl KubeHuman {
                 .is_some_and(|s| s.scope.is_all() || s.scope.namespaces().len() > 1);
 
         let body: AnyElement = if rows > 0 {
-            uniform_list(
+            let list = uniform_list(
                 "browse-list",
                 rows,
                 cx.processor(
@@ -637,8 +637,10 @@ impl KubeHuman {
                 ),
             )
             .track_scroll(&self.list_scroll)
-            .flex_1()
-            .into_any_element()
+            .flex_1();
+            let h = crate::scrollbar::base(&self.list_scroll);
+            self.scrollbars(t, "sb-list", &h, list, cx)
+                .into_any_element()
         } else {
             let plural = plural_label(&primary);
             let (title, body) = match list {
@@ -992,14 +994,15 @@ impl KubeHuman {
                             .into_any_element(),
                     );
                 }
-                div()
+                let list = div()
                     .id("crd-types")
                     .flex()
                     .flex_col()
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.types_scroll)
-                    .children(children)
+                    .children(children);
+                self.scrollbars(t, "sb-types", &self.types_scroll, list, cx)
                     .into_any_element()
             }
             _ => centered_note(t, "Loading types…", "Reading installed CRDs."),
@@ -1156,7 +1159,7 @@ impl KubeHuman {
             }
         };
 
-        div()
+        let pane = div()
             .id(SharedString::from(format!(
                 "browse-detail-{}-{key}",
                 obj.kind
@@ -1169,7 +1172,8 @@ impl KubeHuman {
             .overflow_y_scroll()
             .track_scroll(&self.detail_scroll)
             .child(header)
-            .child(body)
+            .child(body);
+        self.scrollbars(t, "sb-detail", &self.detail_scroll, pane, cx)
             .into_any_element()
     }
 

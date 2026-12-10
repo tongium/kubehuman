@@ -194,6 +194,8 @@ pub struct KubeHuman {
     pub(crate) volume_sort_used: bool,
 
     pub(crate) detail_scroll: ScrollHandle,
+    pub(crate) nav_scroll: ScrollHandle,
+    pub(crate) thumb_drag: Option<crate::scrollbar::ThumbDrag>,
     pub(crate) selection: Option<TextSelection>,
     /// Keyboard K1: the pane when the root view has focus (sidebar or detail).
     pub(crate) pane: crate::nav::Pane,
@@ -307,6 +309,8 @@ impl KubeHuman {
             volume_stats: None,
             volume_sort_used: true,
             detail_scroll: ScrollHandle::new(),
+            nav_scroll: ScrollHandle::new(),
+            thumb_drag: None,
             selection: None,
             pane: crate::nav::Pane::List,
             type_cursor: None,

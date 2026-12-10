@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use gpui::{
-    AnyElement, Context, FontWeight, HighlightStyle, IntoElement, SharedString, StyledText, Task,
-    Window, div, prelude::*, px, uniform_list,
+    AnyElement, Context, FontWeight, HighlightStyle, IntoElement, ListHorizontalSizingBehavior,
+    Overflow, SharedString, StyledText, Task, Window, div, prelude::*, px, uniform_list,
 };
 use kh_core::browse::{RawObject, ResType};
 use kh_core::logs::{Level, LogLine, json_tokens, parse_line, pretty_json};
@@ -509,7 +509,14 @@ impl KubeHuman {
         } else if l.shown.is_empty() {
             centered_note(t, "No matching lines", "Try another filter or level.")
         } else {
-            uniform_list(
+            // L7: measure the widest shown line so the list can scroll sideways to it.
+            let widest = l
+                .shown
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, s)| l.line(**s).map_or(0, |x| shown_chars(x)))
+                .map(|(i, _)| i);
+            let mut list = uniform_list(
                 "log-lines",
                 l.shown.len(),
                 cx.processor(
@@ -534,9 +541,14 @@ impl KubeHuman {
                     },
                 ),
             )
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+            .with_width_from_item(widest)
             .track_scroll(&self.log_scroll)
-            .flex_1()
-            .into_any_element()
+            .flex_1();
+            list.style().overflow.x = Some(Overflow::Scroll);
+            let h = crate::scrollbar::base(&self.log_scroll);
+            self.scrollbars(t, "sb-logs", &h, list, cx)
+                .into_any_element()
         };
 
         let inspector = l.selected.and_then(|s| l.line(s)).map(|line| {
@@ -624,6 +636,16 @@ impl KubeHuman {
     }
 }
 
+/// How many characters a row's text takes: message, then `  key=value` per field.
+fn shown_chars(line: &LogLine) -> usize {
+    line.message.chars().count()
+        + line
+            .fields
+            .iter()
+            .map(|(k, v)| k.chars().count() + v.chars().count() + 3)
+            .sum::<usize>()
+}
+
 /// L7–L9: time, level badge, message, then the other JSON fields dimmed.
 fn log_row(
     t: &Theme,
@@ -696,11 +718,11 @@ fn log_row(
                 .bg(bg)
                 .child(lv.short())
         })))
+        // L7: one line, never cut; the list scrolls sideways instead.
         .child(
             div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
+                .flex_none()
+                .whitespace_nowrap()
                 .text_color(line_colour)
                 .child(StyledText::new(text).with_highlights(highlights)),
         )

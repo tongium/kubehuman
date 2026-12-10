@@ -169,6 +169,13 @@ impl KubeHuman {
         )
         .track_scroll(&self.list_scroll)
         .flex_1();
+        let list = self.scrollbars(
+            t,
+            "sb-store",
+            &crate::scrollbar::base(&self.list_scroll),
+            list,
+            cx,
+        );
 
         let list_body: AnyElement = if count == 0 {
             let secret = kind == Kind::Secret;
@@ -360,7 +367,7 @@ impl KubeHuman {
                 },
             )
         } else {
-            div()
+            let list = div()
                 .id("results")
                 .flex()
                 .flex_col()
@@ -440,7 +447,8 @@ impl KubeHuman {
                         .when(!g.used_by.is_empty(), |d| {
                             d.child(used_by_row(t, ("used", gi), &g.used_by, cx))
                         })
-                }))
+                }));
+            self.scrollbars(t, "sb-results", &self.results_scroll, list, cx)
                 .into_any_element()
         };
 
@@ -935,7 +943,7 @@ impl KubeHuman {
             })
             .children(extra);
 
-        div()
+        let pane = div()
             .id(gpui::SharedString::from(format!(
                 "detail-{}-{}",
                 r.namespace, r.name
@@ -948,7 +956,8 @@ impl KubeHuman {
             .overflow_y_scroll()
             .track_scroll(&self.detail_scroll)
             .child(header)
-            .children(rows)
+            .children(rows);
+        self.scrollbars(t, "sb-detail", &self.detail_scroll, pane, cx)
             .into_any_element()
     }
 }

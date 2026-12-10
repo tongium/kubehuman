@@ -11,6 +11,7 @@ mod keys;
 mod logs;
 mod nav;
 mod pages;
+mod scrollbar;
 mod settings;
 #[cfg(feature = "screenshot")]
 mod shot;

@@ -567,7 +567,7 @@ impl KubeHuman {
         let problem = self.metrics_problem(&ResType::pod_metrics());
         let n = rows.len();
         let body: AnyElement = if n > 0 {
-            uniform_list(
+            let list = uniform_list(
                 "top-pods",
                 n,
                 cx.processor(
@@ -584,8 +584,10 @@ impl KubeHuman {
                 ),
             )
             .track_scroll(&self.list_scroll)
-            .flex_1()
-            .into_any_element()
+            .flex_1();
+            let h = crate::scrollbar::base(&self.list_scroll);
+            self.scrollbars(t, "sb-top", &h, list, cx)
+                .into_any_element()
         } else {
             match pods_list {
                 Some(l) if l.first_load() => centered_note(t, "Loading pods…", ""),

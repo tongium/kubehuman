@@ -13,7 +13,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - **L6.** Refresh (⌘R) reloads the logs. Auto-refresh (R15) doesn't touch them.
 
 ### Reading
-- **L7.** Each line shows its time (from the API's timestamps, in local time), then the content.
+- **L7.** Each line shows its time (from the API's timestamps, in local time), then the content on one line. Long lines aren't cut: the list scrolls sideways (trackpad, Shift + wheel, or the scrollbar), with time and level scrolling along.
 - **L8.** **JSON lines:** a line that's a JSON object is shown as
   - a coloured level badge,
   - the message,

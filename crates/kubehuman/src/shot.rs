@@ -282,6 +282,22 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     })?;
     wait(300).await;
     shot("l3-filter", cx)?;
+    // L7: long lines scroll sideways instead of being cut.
+    handle.update(cx, |v, _, cx| {
+        v.log_filter
+            .update(cx, |i, cx| i.set_text("slow query", cx));
+    })?;
+    wait(400).await;
+    handle.update(cx, |v, _, cx| {
+        let h = crate::scrollbar::base(&v.log_scroll);
+        let max = h.max_offset().x;
+        anyhow::ensure!(max > gpui::px(0.), "long log lines should scroll sideways");
+        h.set_offset(gpui::point(-max, h.offset().y));
+        cx.notify();
+        Ok(())
+    })??;
+    wait(300).await;
+    shot("l3b-sideways", cx)?;
     handle.update(cx, |v, _, cx| {
         v.log_filter.update(cx, |i, cx| i.set_text("", cx));
         if let Some(l) = v.logs.as_mut() {

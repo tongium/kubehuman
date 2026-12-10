@@ -68,14 +68,24 @@ impl Render for KubeHuman {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
+                cx.listener(|this, _, _, cx| {
                     if let Some(s) = this.selection.as_mut() {
                         s.dragging = false;
                     }
                     this.end_resize();
+                    if this.end_thumb() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.thumb_drag.is_some() {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        this.drag_thumb(ev.position, cx);
+                    } else if this.end_thumb() {
+                        cx.notify();
+                    }
+                }
                 if this.resizing.is_some() {
                     if ev.pressed_button == Some(MouseButton::Left) {
                         this.drag_resize(f32::from(ev.position.x), cx);
@@ -637,18 +647,25 @@ impl KubeHuman {
             .border_r_1()
             .border_color(t.border)
             .child(
-                div()
-                    .id("nav")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .pt(px(10.))
-                    .pb(px(10.))
-                    .gap(px(1.))
-                    .children(nav_items),
+                self.scrollbars(
+                    t,
+                    "sb-nav",
+                    &self.nav_scroll,
+                    div()
+                        .id("nav")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.nav_scroll)
+                        .px(px(10.))
+                        .pt(px(10.))
+                        .pb(px(10.))
+                        .gap(px(1.))
+                        .children(nav_items),
+                    cx,
+                ),
             )
             .when(!footer.is_empty(), |d| {
                 d.child(
