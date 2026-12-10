@@ -6,7 +6,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 
 ### Source
 - **U1.** Usage comes from the Metrics API (`metrics.k8s.io`, served by metrics-server). If it isn't installed or is forbidden, pages say "Usage needs metrics-server" and show requests and limits only.
-- **U2.** Usage is a point-in-time snapshot. It reloads with Refresh and auto-refresh (B8), together with the page's lists, so the page's "Updated" time covers it.
+- **U2.** Usage is a point-in-time snapshot. It reloads with Refresh and auto-refresh (B8), together with the page's lists, so the page's update time covers it.
 
 ### Nodes
 - **U3.** The Nodes list (B1) adds columns: CPU and memory used as a % of allocatable, each with a small bar (amber from 70%, red from 90%). The list can be sorted by name, CPU or memory. A Node's pod count is in its detail (U4), since counting pods for every Node would mean listing every pod in the cluster.

@@ -22,7 +22,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
   | Another node error | no data from node `<node>` |
 
   One node failing doesn't hide usage from the others.
-- **V7.** Usage reloads with Refresh and auto-refresh (B8), after the page's pods, so "Updated" covers it.
+- **V7.** Usage reloads with Refresh and auto-refresh (B8), after the page's pods, so the update time covers it.
 
 ## Design
 - **Fetch:** the page lists `persistentvolumeclaims` and, as its child kind, `pods`. When the pods list finishes, `kh-kube` gets the stats summary from each needed node (up to 8 at once) with `kube::core::Request::get_subresource("proxy/stats/summary", node)`. All are `get`/`list` calls, so the app stays read-only.

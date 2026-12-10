@@ -180,47 +180,48 @@ impl Render for KubeHuman {
 }
 
 impl KubeHuman {
-    /// R15, browse B8: connection dot, plus load state and last-update time.
-    fn status_line(&self, t: &Theme) -> (gpui::Rgba, String, gpui::Rgba) {
+    /// R15, browse B8: connection dot, load state, and when the data was last updated.
+    fn status_line(&self, t: &Theme) -> Status {
         let st = self.state();
         // R15, browse B8: when the visible page's data was last updated.
         let browse = self.browse_status();
-        let fetched_at = match &browse {
+        let at = match &browse {
             Some(b) => b.fetched_at,
             None => st.and_then(|s| s.snapshot.fetched_at),
         };
-        let updated = fetched_at
-            .map(|at| format!("Updated {}", local_time(at)))
-            .unwrap_or_default();
+        let status = |dot, text: &str, at, color| Status {
+            dot,
+            text: text.to_string(),
+            at,
+            color,
+        };
         match st {
-            None => (t.faint, String::new(), t.muted),
-            Some(s) if s.error.is_some() => (t.danger, "Not connected".to_string(), t.muted),
+            None => status(t.faint, "", None, t.muted),
+            Some(s) if s.error.is_some() => status(t.danger, "Not connected", None, t.muted),
             Some(_) if browse.is_some() => {
                 let b = browse.as_ref().expect("checked");
                 if let Some(n) = b.first_load {
-                    (t.warn, format!("Loading… {n} objects"), t.muted)
+                    status(t.warn, &format!("Loading… {n} objects"), None, t.muted)
                 } else if b.failed {
-                    (t.warn, format!("Update failed · {updated}"), t.warn)
+                    status(t.warn, "Update failed", at, t.warn)
                 } else {
-                    (t.success, updated, t.muted)
+                    status(t.success, "", at, t.muted)
                 }
             }
             Some(s) if s.loading && s.incoming.is_none() => {
                 let n = s.snapshot.secrets.len()
                     + s.snapshot.config_maps.len()
                     + s.snapshot.workloads.len();
-                (t.warn, format!("Loading… {n} objects"), t.muted)
+                status(t.warn, &format!("Loading… {n} objects"), None, t.muted)
             }
-            Some(s) if s.refresh_failed.is_some() => {
-                (t.warn, format!("Update failed · {updated}"), t.warn)
-            }
-            Some(_) => (t.success, updated, t.muted),
+            Some(s) if s.refresh_failed.is_some() => status(t.warn, "Update failed", at, t.warn),
+            Some(_) => status(t.success, "", at, t.muted),
         }
     }
 
     fn render_topbar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.state();
-        let (dot, _, _) = self.status_line(t);
+        let dot = self.status_line(t).dot;
         // e.g. `gke_project_zone_name` → `name`; the bottom bar shows it in full.
         let ctx_name = self
             .context
@@ -510,7 +511,7 @@ impl KubeHuman {
 
     /// A slim status bar: the full context and cluster names, load state, last update.
     fn render_bottombar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let (dot, status, status_color) = self.status_line(t);
+        let status = self.status_line(t);
         let info = self.context.as_ref().and_then(|name| {
             self.configs
                 .as_ref()
@@ -529,7 +530,7 @@ impl KubeHuman {
             .border_color(t.border)
             .text_size(px(11.))
             .text_color(t.muted)
-            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+            .child(div().flex_none().size(px(6.)).rounded_full().bg(status.dot))
             .child(
                 div()
                     .flex()
@@ -564,7 +565,34 @@ impl KubeHuman {
                     crate::settings::refresh_label(self.settings.refresh_secs)
                 )))
             })
-            .child(div().flex_none().text_color(status_color).child(status))
+            .when(!status.text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_color(status.color)
+                        .child(status.text),
+                )
+            })
+            // R15: just the time; hover for the full date and time.
+            .when_some(status.at, |d, at| {
+                d.child(
+                    div()
+                        .id("bottom-updated")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_color(status.color)
+                        .tooltip(ui::tip_text(format!("Updated {}", full_time(at))))
+                        .child(
+                            gpui::svg()
+                                .path(ui::Icon::Clock.path())
+                                .size(px(11.))
+                                .text_color(status.color),
+                        )
+                        .child(local_time(at)),
+                )
+            })
     }
 
     /// Browse B1: a search field on top, then kinds in sections.
@@ -1178,6 +1206,25 @@ fn local_time(unix: i64) -> String {
     } else {
         at.strftime("%b %-d %H:%M").to_string()
     }
+}
+
+/// e.g. `2026-12-10 22:45:01 +07`.
+fn full_time(unix: i64) -> String {
+    jiff::Timestamp::from_second(unix)
+        .map(|ts| {
+            ts.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M:%S %Z")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// The bottom bar's status (R15).
+struct Status {
+    dot: gpui::Rgba,
+    text: String,
+    at: Option<i64>,
+    color: gpui::Rgba,
 }
 
 fn pill(t: &Theme, id: &'static str, width: f32, open: bool) -> gpui::Stateful<Div> {

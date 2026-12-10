@@ -41,7 +41,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod lo
 - **R14.** If listing namespaces is forbidden, the user can type namespace names. Namespaces the user can't read show as "no access".
 
 ### Freshness
-- **R15.** Data is a snapshot cached in memory per context. A **Refresh** action re-fetches it, and the time of the last update is shown.
+- **R15.** Data is a snapshot cached in memory per context. A **Refresh** action re-fetches it, and the time of the last update is shown in the bottom bar as a clock icon and the time; hovering shows the full date, time and zone.
   - Auto-refresh: Off (default), 15s, 30s, 1m or 5m, set in Settings. When on, the bottom bar shows it.
   - A refresh keeps the current snapshot on screen and swaps in the new one when it's complete. If it fails, the old snapshot stays and "Update failed" is shown.
   - While a refresh runs, the Refresh icon spins and further refreshes (click, ⌘R, auto) are ignored. No "Updating…" text.

@@ -217,6 +217,12 @@ pub fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 's
     move |_, cx| cx.new(|_| Tip(text.into())).into()
 }
 
+/// A tooltip with text built at render time.
+pub fn tip_text(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = SharedString::from(text);
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
 #[derive(Clone, Copy)]
 pub enum Icon {
     Eye,

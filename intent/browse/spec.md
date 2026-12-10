@@ -47,7 +47,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
 
 ### Loading
 - **B7.** A page's kinds load when it's first opened, and stay cached per context.
-- **B8.** Refresh and auto-refresh (R15) reload the snapshot and the visible page's kinds. Other cached pages are marked stale and reload when next opened. "Updated" shows the visible page's data time.
+- **B8.** Refresh and auto-refresh (R15) reload the snapshot and the visible page's kinds. Other cached pages are marked stale and reload when next opened. The update time (R15) is the visible page's data time.
 - **B9.** A 403 on a list shows "No access" in that list. Cluster-scoped kinds (Nodes, custom resource types) have no per-namespace fallback.
 
 ## Design
