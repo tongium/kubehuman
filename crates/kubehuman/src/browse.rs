@@ -816,7 +816,7 @@ impl KubeHuman {
         if row.obj.kind == "Job"
             && let Some(d) = browse::job_duration(&row.obj, now)
         {
-            meta.push(d.label());
+            meta.push(d.row_label());
         }
         if row.expandable {
             meta.push(match (row.kids, row.res.kind.as_str()) {

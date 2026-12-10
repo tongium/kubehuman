@@ -831,6 +831,12 @@ impl JobDuration {
             duration(self.secs)
         }
     }
+
+    /// For a list row, beside the age: worded so the two can't be confused.
+    pub fn row_label(self) -> String {
+        let verb = if self.running { "running" } else { "took" };
+        format!("{verb} {}", duration(self.secs))
+    }
 }
 
 /// B10: start to completion, or to the Failed condition; else start to now while active.
@@ -1080,6 +1086,10 @@ mod tests {
         let done = job(json!({"startTime": "2026-01-01T00:00:00Z",
             "completionTime": "2026-01-01T00:02:10Z"}));
         assert_eq!(job_duration(&done, t0 + 999).unwrap().label(), "2m 10s");
+        assert_eq!(
+            job_duration(&done, t0 + 999).unwrap().row_label(),
+            "took 2m 10s"
+        );
         let failed = job(json!({"startTime": "2026-01-01T00:00:00Z", "conditions": [
             {"type": "Failed", "status": "True", "lastTransitionTime": "2026-01-01T00:00:45Z"}]}));
         assert_eq!(job_duration(&failed, t0 + 999).unwrap().label(), "45s");
@@ -1087,6 +1097,10 @@ mod tests {
         assert_eq!(
             job_duration(&running, t0 + 65).unwrap().label(),
             "1m 5s (running)"
+        );
+        assert_eq!(
+            job_duration(&running, t0 + 65).unwrap().row_label(),
+            "running 1m 5s"
         );
         let suspended = job(json!({"startTime": "2026-01-01T00:00:00Z"}));
         assert_eq!(job_duration(&suspended, t0 + 65), None);

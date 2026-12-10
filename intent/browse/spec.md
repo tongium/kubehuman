@@ -43,7 +43,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   | Custom | API version, conditions if any |
 
   All kinds also show namespace, age, owner and labels.
-- **B10.** A Job's duration runs from `status.startTime` to `completionTime`, or, for a failed Job, to its Failed condition's `lastTransitionTime`. A Job still running shows the time so far, marked "running". Job rows under a CronJob show it too, e.g. `2m 10s`.
+- **B10.** A Job's duration runs from `status.startTime` to `completionTime`, or, for a failed Job, to its Failed condition's `lastTransitionTime`. A Job still running shows the time so far, marked "running". Job rows under a CronJob show it too, worded so it can't be mistaken for the age beside it: `took 2m 10s · 3h`, or `running 1m 5s · 3h`.
 
 ### Loading
 - **B7.** A page's kinds load when it's first opened, and stay cached per context.
