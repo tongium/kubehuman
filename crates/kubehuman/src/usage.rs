@@ -822,7 +822,7 @@ fn usage_cell(
 }
 
 /// A small bar for a percentage; amber from 70%, red from 90%.
-fn meter(t: &Theme, pct: Option<f64>, w: f32) -> Div {
+pub(crate) fn meter(t: &Theme, pct: Option<f64>, w: f32) -> Div {
     let p = pct.unwrap_or(0.0).clamp(0.0, 100.0) as f32;
     let colour = match pct {
         Some(p) if p >= 90.0 => t.danger,
@@ -844,7 +844,12 @@ fn meter(t: &Theme, pct: Option<f64>, w: f32) -> Div {
         )
 }
 
-fn chip(t: &Theme, id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<Div> {
+pub(crate) fn chip(
+    t: &Theme,
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex()

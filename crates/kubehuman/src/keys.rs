@@ -20,6 +20,7 @@ actions!(
         GoConfigMaps,
         GoSecrets,
         GoServices,
+        GoVolumes,
         GoCustomResources,
         ShowShortcuts,
         ShowClusterInfo,
@@ -33,8 +34,11 @@ actions!(
     ]
 );
 
+/// The sidebar section labelled "Others" (browse B1).
+pub const OTHERS: u8 = 5;
+
 /// A sidebar page, in sidebar order. `section` starts a new ruled group when it changes;
-/// section 4 is labelled "Others".
+/// section [`OTHERS`] is labelled.
 pub struct PageEntry {
     pub page: Page,
     pub id: &'static str,
@@ -45,7 +49,7 @@ pub struct PageEntry {
     action: fn() -> Box<dyn Action>,
 }
 
-pub const PAGES: [PageEntry; 9] = [
+pub const PAGES: [PageEntry; 10] = [
     page(
         Page::Nodes,
         "nav-nodes",
@@ -119,12 +123,21 @@ pub const PAGES: [PageEntry; 9] = [
         || Box::new(GoServices),
     ),
     page(
+        Page::Volumes,
+        "nav-volumes",
+        Icon::HardDrive,
+        "Volumes",
+        4,
+        "cmd-9",
+        || Box::new(GoVolumes),
+    ),
+    page(
         Page::CustomResources,
         "nav-crd",
         Icon::Puzzle,
         "Custom resources",
-        4,
-        "cmd-9",
+        OTHERS,
+        "cmd-0",
         || Box::new(GoCustomResources),
     ),
 ];

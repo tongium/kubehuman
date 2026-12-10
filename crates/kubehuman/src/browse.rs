@@ -42,7 +42,7 @@ pub struct ListState {
     /// The scope of the load in flight; becomes `scope` when its items are shown.
     pending_scope: Option<kh_core::NamespaceScope>,
     /// Each load gets its own id, so a refresh can't drop another list's results.
-    generation: u64,
+    pub(crate) generation: u64,
     task: Option<Task<()>>,
 }
 
@@ -129,6 +129,7 @@ impl Page {
             Page::StatefulSets => Some(ResType::stateful_sets()),
             Page::CronJobs => Some(ResType::cron_jobs()),
             Page::Services => Some(ResType::services()),
+            Page::Volumes => Some(ResType::pvcs()),
             _ => None,
         }
     }
@@ -181,6 +182,7 @@ impl KubeHuman {
                 self.load_list(r, cx);
             }
         }
+        self.sync_volume_stats(cx);
     }
 
     /// B8: reload the visible kinds and mark the other cached lists stale.
@@ -324,6 +326,8 @@ impl KubeHuman {
                 }
                 // A Pod opened before its list arrived can start its logs now.
                 self.sync_open(cx);
+                // V7: claims and pods are in, so ask the nodes.
+                self.sync_volume_stats(cx);
             }
         }
         cx.notify();
@@ -512,8 +516,12 @@ impl KubeHuman {
             .and_then(|c| self.list_state(c))
             .map(|l| browse::group_children(&primary.kind, &l.items))
             .unwrap_or_default();
+        let mut parents = list.items.clone();
+        if self.page == Page::Volumes {
+            self.sort_claims(&mut parents);
+        }
         let mut rows = Vec::new();
-        for p in &list.items {
+        for p in &parents {
             if !q.is_empty() && find_ci(&p.name, &q).is_none() {
                 continue;
             }
@@ -658,6 +666,9 @@ impl KubeHuman {
         };
 
         let mut notes: Vec<String> = Vec::new();
+        if self.page == Page::Volumes {
+            notes.extend(self.volume_note());
+        }
         for l in types.iter().filter_map(|r| self.list_state(r)) {
             if !l.no_access.is_empty() && !l.items.is_empty() {
                 notes.push(format!("No access in: {}", ns_list(&l.no_access)));
@@ -692,6 +703,16 @@ impl KubeHuman {
                         .border_b_1()
                         .border_color(t.border)
                         .child(self.render_node_sort(t, cx)),
+                )
+            })
+            // Volumes V2: sort by name or used %.
+            .when(self.page == Page::Volumes, |d| {
+                d.child(
+                    div()
+                        .pt(px(8.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .child(self.render_volume_sort(t, cx)),
                 )
             })
             .when(self.page == Page::CustomResources, |d| {
@@ -765,6 +786,15 @@ impl KubeHuman {
         {
             meta.push(ns.clone());
         }
+        // V2: capacity and storage class.
+        if row.obj.kind == "PersistentVolumeClaim" {
+            let b = &row.obj.body;
+            meta.extend(
+                ["/status/capacity/storage", "/spec/storageClassName"]
+                    .iter()
+                    .filter_map(|p| b.pointer(p)?.as_str().map(String::from)),
+            );
+        }
         if row.obj.kind == "Pod" {
             let ps = browse::pod_status(&row.obj);
             meta.push(format!("{} ready", ps.ready));
@@ -789,6 +819,7 @@ impl KubeHuman {
         if row.expandable {
             meta.push(match (row.kids, row.res.kind.as_str()) {
                 (1, "CronJob") => "1 job".into(),
+                (0, "PersistentVolumeClaim") => "no pods".into(),
                 (n, "CronJob") => format!("{n} jobs"),
                 (1, _) => "1 pod".into(),
                 (n, _) => format!("{n} pods"),
@@ -870,6 +901,9 @@ impl KubeHuman {
                     .then(|| self.node_row_usage(t, &row.obj))
                     .flatten(),
             )
+            .when(row.obj.kind == "PersistentVolumeClaim", |d| {
+                d.child(self.claim_row_usage(t, &row.obj))
+            })
             .child(status_chip(t, &status))
             .on_click(cx.listener(move |this, _, _, cx| {
                 // B3: opening a top-level row expands it and collapses the others;
@@ -1147,7 +1181,10 @@ impl KubeHuman {
         now: i64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let sum = browse::summary(obj, now);
+        let mut sum = browse::summary(obj, now);
+        if obj.kind == "PersistentVolumeClaim" {
+            sum.sections.insert(0, self.disk_section(obj));
+        }
         let mut n = 0usize;
         let mut row = |this: &Self, label: String, value: String, cx: &mut Context<Self>| {
             n += 1;

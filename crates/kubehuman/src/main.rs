@@ -18,6 +18,7 @@ mod theme;
 mod ui;
 mod usage;
 mod view;
+mod volumes;
 
 use std::rc::Rc;
 

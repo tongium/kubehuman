@@ -6,6 +6,7 @@ mod error;
 pub mod info;
 pub mod logs;
 pub mod shell;
+pub mod volumes;
 
 use std::collections::HashMap;
 use std::fmt::Debug;

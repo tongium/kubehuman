@@ -355,6 +355,23 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
         ),
     )?;
     wait(300).await;
+    // B10: a failed Job runs to its Failed condition.
+    handle.update(cx, |v, _, _| {
+        let job = v
+            .opened()
+            .map(|(_, o)| kh_core::browse::summary(&o, 0))
+            .and_then(|s| s.fields.into_iter().find(|(k, _)| k == "Duration"));
+        anyhow::ensure!(
+            job.as_ref().is_some_and(|(_, d)| d == "45s"),
+            "failed Job should show 45s, got {job:?}"
+        );
+        Ok(())
+    })??;
+    handle.update(cx, |v, _, cx| {
+        v.expanded.insert("payments/nightly-report".into());
+        cx.notify();
+    })?;
+    wait(200).await;
     shot("b5-cronjobs", cx)?;
     handle.update(cx, |v, w, cx| v.show_page(Page::Services, w, cx))?;
     wait(1200).await;
@@ -369,6 +386,68 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     )?;
     wait(300).await;
     shot("b6-services", cx)?;
+
+    // Volumes V2–V6: usage from node-a, node-b forbidden, one claim not mounted.
+    press("cmd-9", cx)?;
+    wait(2500).await;
+    handle.update(cx, |v, _, cx| {
+        anyhow::ensure!(v.page == Page::Volumes, "⌘9 should open Volumes");
+        let rows = v.browse_rows(cx);
+        let claim = |name: &str| {
+            rows.iter()
+                .find(|r| r.obj.name == name)
+                .map(|r| v.disk(&r.obj))
+        };
+        use crate::volumes::Disk;
+        let pct = |d: Option<Disk>| match d {
+            Some(Disk::Known(s)) => s.used_pct().map(|p| p.round()),
+            _ => None,
+        };
+        anyhow::ensure!(
+            pct(claim("ledger-data-0")) == Some(92.0),
+            "ledger-data-0 at 92%"
+        );
+        anyhow::ensure!(
+            matches!(claim("ledger-wal"), Some(Disk::Known(s)) if s.inodes_high()),
+            "ledger-wal should be short of inodes"
+        );
+        anyhow::ensure!(
+            matches!(claim("old-backup"), Some(Disk::NotMounted)),
+            "old-backup unmounted"
+        );
+        anyhow::ensure!(
+            matches!(claim("uploads"), Some(Disk::NodeFailed(n)) if n == "node-b"),
+            "uploads: node-b refused"
+        );
+        anyhow::ensure!(
+            rows.iter()
+                .take(2)
+                .map(|r| r.obj.name.as_str())
+                .collect::<Vec<_>>()
+                == ["ledger-wal", "ledger-data-0"],
+            "fullest first, inodes included"
+        );
+        anyhow::ensure!(
+            v.volume_note().as_deref() == Some("Disk usage needs nodes/proxy access."),
+            "nodes/proxy note"
+        );
+        Ok(())
+    })??;
+    press("down", cx)?;
+    wait(500).await;
+    shot("v1-volumes", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.expanded.clear();
+        v.expanded.insert("payments/ledger-wal".into());
+        v.open_object(ResType::pvcs(), "payments/ledger-wal".into(), cx)
+    })?;
+    wait(300).await;
+    shot("v2-inodes", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.open_object(ResType::pvcs(), "payments/uploads".into(), cx)
+    })?;
+    wait(300).await;
+    shot("v3-node-refused", cx)?;
     handle.update(cx, |v, w, cx| {
         v.show_page(Page::ConfigMaps, w, cx);
         v.open_resource(

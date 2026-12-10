@@ -49,6 +49,16 @@ impl ResType {
     pub fn jobs() -> Self {
         Self::builtin("batch", "v1", "Job", "jobs", true)
     }
+    /// Volumes V1.
+    pub fn pvcs() -> Self {
+        Self::builtin(
+            "",
+            "v1",
+            "PersistentVolumeClaim",
+            "persistentvolumeclaims",
+            true,
+        )
+    }
     pub fn crds() -> Self {
         Self::builtin(
             "apiextensions.k8s.io",
@@ -77,6 +87,7 @@ impl ResType {
         match (self.group.as_str(), self.kind.as_str()) {
             ("apps", "Deployment") | ("apps", "StatefulSet") => Some(Self::pods()),
             ("batch", "CronJob") => Some(Self::jobs()),
+            ("", "PersistentVolumeClaim") => Some(Self::pods()),
             _ => None,
         }
     }
@@ -202,8 +213,7 @@ pub fn children<'a>(
     let mut out: Vec<&Arc<RawObject>> = candidates
         .iter()
         .filter(|c| {
-            c.namespace == parent.namespace
-                && parent_name(&parent.kind, c).as_deref() == Some(parent.name.as_str())
+            c.namespace == parent.namespace && parent_names(&parent.kind, c).contains(&parent.name)
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -217,7 +227,7 @@ pub fn group_children(
 ) -> HashMap<String, Vec<Arc<RawObject>>> {
     let mut out: HashMap<String, Vec<Arc<RawObject>>> = HashMap::new();
     for c in candidates {
-        if let Some(p) = parent_name(parent_kind, c) {
+        for p in parent_names(parent_kind, c) {
             let key = format!("{}/{p}", c.namespace.as_deref().unwrap_or(""));
             out.entry(key).or_default().push(c.clone());
         }
@@ -228,7 +238,14 @@ pub fn group_children(
     out
 }
 
-/// The name of `child`'s parent of kind `parent_kind`, if it has one.
+/// The names of `child`'s parents of kind `parent_kind`: one at most, except claims (V3).
+fn parent_names(parent_kind: &str, child: &RawObject) -> Vec<String> {
+    if parent_kind == "PersistentVolumeClaim" {
+        return crate::volumes::claims_of(child);
+    }
+    parent_name(parent_kind, child).into_iter().collect()
+}
+
 fn parent_name(parent_kind: &str, child: &RawObject) -> Option<String> {
     match parent_kind {
         // Exact without listing ReplicaSets: the RS is named `<deployment>-<pod-template-hash>`.
@@ -347,6 +364,12 @@ pub fn row_status(o: &RawObject) -> Status {
             str_at(b, &["spec", "type"]).unwrap_or("ClusterIP"),
             Health::Neutral,
         ),
+        // V2.
+        "PersistentVolumeClaim" => match str_at(b, &["status", "phase"]).unwrap_or("Pending") {
+            "Bound" => status("Bound", Health::Good),
+            "Lost" => status("Lost", Health::Bad),
+            p => status(p, Health::Warn),
+        },
         _ => match conditions(b).iter().find(|c| c.kind == "Ready") {
             Some(c) if c.status == "True" => status("Ready", Health::Good),
             Some(c) => status(
@@ -749,6 +772,22 @@ pub fn summary(o: &RawObject, now: i64) -> Summary {
                     rows: ports,
                 });
             }
+        }
+        // V5: the Disk section is added by the app, which holds the kubelet stats.
+        "PersistentVolumeClaim" => {
+            field("Capacity", s(&["status", "capacity", "storage"]));
+            field(
+                "Requested",
+                s(&["spec", "resources", "requests", "storage"]),
+            );
+            let modes: Vec<&str> = arr_at(b, &["spec", "accessModes"])
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            field("Access modes", Some(modes.join(", ")));
+            field("Storage class", s(&["spec", "storageClassName"]));
+            field("Volume mode", s(&["spec", "volumeMode"]));
+            field("Volume", s(&["spec", "volumeName"]));
         }
         _ => {
             field("API version", s(&["apiVersion"]));

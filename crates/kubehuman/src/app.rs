@@ -52,6 +52,8 @@ pub enum Page {
     Secrets,
     Search,
     Services,
+    /// Volumes V1.
+    Volumes,
     CustomResources,
 }
 
@@ -187,6 +189,10 @@ pub struct KubeHuman {
     pub(crate) node_sort: Option<kh_core::usage::SortBy>,
     pub(crate) usage_sort: kh_core::usage::SortBy,
 
+    // Volumes (volumes spec).
+    pub(crate) volume_stats: Option<crate::volumes::VolumeStats>,
+    pub(crate) volume_sort_used: bool,
+
     pub(crate) detail_scroll: ScrollHandle,
     pub(crate) selection: Option<TextSelection>,
     /// Keyboard K1: the pane when the root view has focus (sidebar or detail).
@@ -298,6 +304,8 @@ impl KubeHuman {
             node_pods: None,
             node_sort: None,
             usage_sort: Default::default(),
+            volume_stats: None,
+            volume_sort_used: true,
             detail_scroll: ScrollHandle::new(),
             selection: None,
             pane: crate::nav::Pane::List,
@@ -759,6 +767,7 @@ impl KubeHuman {
                 Page::ConfigMaps => "Filter ConfigMaps",
                 Page::CustomResources => "Filter types",
                 Page::TopPods => "Filter pods",
+                Page::Volumes => "Filter volumes",
                 _ => "Filter by name",
             };
             self.list_filter.update(cx, |i, cx| {

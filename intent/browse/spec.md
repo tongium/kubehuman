@@ -13,6 +13,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   | Workloads | Deployments, StatefulSets, CronJobs |
   | Config | ConfigMaps, Secrets |
   | Network | Services |
+| Storage | Volumes ([volumes V1](../volumes/spec.md)) |
   | Others | Custom resources |
 
 ### Lists
@@ -21,6 +22,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   - Deployment → its Pods: the Pod's ReplicaSet owner is named `<deployment>-<pod-template-hash>`.
   - StatefulSet → its Pods, by `ownerReferences`.
   - CronJob → its Jobs, by `ownerReferences`.
+  - PersistentVolumeClaim → the Pods that mount it ([V3](../volumes/spec.md)).
 - **B4.** ConfigMaps and Secrets pages use the snapshot (R5–R8, R15). Secrets are never loaded through the browse path, so they can't appear unmasked in YAML.
 - **B5.** Custom resources: the list first shows installed types grouped by API group, from `customresourcedefinitions`. On 403 it falls back to API discovery. Picking a type lists its objects.
 

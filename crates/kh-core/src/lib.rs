@@ -10,6 +10,7 @@ pub mod snapshot;
 pub mod text;
 pub mod usage;
 pub mod value;
+pub mod volumes;
 pub mod yaml_syntax;
 
 pub use ips::{Address, IpEntry, IpHit, IpKind};

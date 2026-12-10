@@ -99,6 +99,7 @@ impl Render for KubeHuman {
             .on_action(go::<crate::keys::GoConfigMaps>(Page::ConfigMaps, cx))
             .on_action(go::<crate::keys::GoSecrets>(Page::Secrets, cx))
             .on_action(go::<crate::keys::GoServices>(Page::Services, cx))
+            .on_action(go::<crate::keys::GoVolumes>(Page::Volumes, cx))
             .on_action(go::<crate::keys::GoCustomResources>(
                 Page::CustomResources,
                 cx,
@@ -611,7 +612,7 @@ impl KubeHuman {
             if p.section != section {
                 section = p.section;
                 nav_items.push(rule().into_any_element());
-                if section == 4 {
+                if section == crate::keys::OTHERS {
                     nav_items.push(
                         div()
                             .flex_none()
