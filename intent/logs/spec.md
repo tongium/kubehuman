@@ -19,7 +19,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
   - the message,
   - the other fields as dim `key=value`.
 
-  Clicking the line expands it to pretty, syntax-coloured JSON. Recognised keys:
+  Clicking a line opens it in an inspector under the list: pretty, syntax-coloured JSON for JSON lines, the raw text otherwise. Recognised keys:
 
   | Field | Keys, first match wins |
   |---|---|
@@ -30,7 +30,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
   If the JSON has its own time, it replaces the API's time in L7.
 - **L9.** **Plain lines** are shown as they are. A level word near the start (`ERROR`, `WARN`, `INFO`, `DEBUG`, any case, also `E`/`W`/`I` klog prefixes) colours the line.
 - **L10.** A filter field shows only lines containing the text (case-insensitive), with a match count. Level chips (All, Error, Warn, Info, Debug) appear when levels were detected.
-- **L11.** Lines are selectable and copyable (R17). **Copy all** copies the loaded lines as raw text.
+- **L11.** Clicking a line selects it; ⌘C or the inspector's copy button copies it raw. Text in the inspector can be partly selected (R17). **Copy all** copies the shown lines as raw text.
 
 ### Safety
 - **L12.** Logs stay in memory only, are never written to disk or the app's own logs, and are dropped when the Pod is closed or the context changes.
@@ -39,7 +39,8 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 ## Design
 - **Fetch:** `kh-kube` adds `Backend::logs(context, namespace, pod, LogRequest)` that returns a channel of lines. It uses `GET pods/{name}/log` with `timestamps`, `tailLines`, `limitBytes`, `previous` and `container`. Follow uses the same call with `follow=true`, streamed. Dropping the receiver cancels it. These are `get` calls, so the app stays read-only.
 - **Parse:** `kh-core::logs` turns a raw line into `LogLine { time, level, message, fields, raw }`. Detection, key lookup and levels are unit-tested.
-- **Render:** only visible lines are laid out (a virtual list), so 50,000 lines stay smooth.
+- **Render:** only visible lines are laid out (a virtual list with one-line rows), so 50,000 lines stay smooth. That's why a line opens in the inspector instead of expanding in place.
+- **Client:** logs use their own cached client without the 60s read timeout, so a quiet followed log isn't cut off.
 
 ## Out of scope
 - Logs from several pods at once (a whole Deployment).

@@ -36,7 +36,11 @@ impl Render for KubeHuman {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .key_context("KubeHuman")
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.request_refresh(cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                // L6: ⌘R also reloads the open logs; auto-refresh doesn't.
+                this.reload_logs(cx);
+                this.request_refresh(cx)
+            }))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
             // R17: clicking outside a value clears the selection; releasing ends a drag.
             .on_mouse_down(
@@ -220,7 +224,10 @@ impl KubeHuman {
     fn refresh_button(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if !self.is_refreshing() {
             return ui::icon_button(t, "refresh", ui::Icon::Refresh, "Refresh (⌘R)")
-                .on_click(cx.listener(|this, _, _, cx| this.request_refresh(cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reload_logs(cx);
+                    this.request_refresh(cx)
+                }))
                 .into_any_element();
         }
         div()

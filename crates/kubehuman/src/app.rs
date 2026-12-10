@@ -194,6 +194,12 @@ pub struct KubeHuman {
     search_task: Option<Task<()>>,
     pub(crate) search_open: Option<Open>,
 
+    // Pod logs (logs spec): in memory only, for the open Pod.
+    pub(crate) logs: Option<crate::logs::LogView>,
+    pub(crate) log_filter: Entity<TextInput>,
+    pub(crate) log_scroll: UniformListScrollHandle,
+    pub(crate) log_seq: u64,
+
     pub(crate) detail_scroll: ScrollHandle,
     pub(crate) selection: Option<TextSelection>,
 
@@ -216,6 +222,7 @@ impl KubeHuman {
         let list_filter = cx.new(|cx| TextInput::new("Filter secrets", cx));
         let search_input = cx.new(|cx| TextInput::new("Search config or IP", cx));
         let picker_input = cx.new(|cx| TextInput::new("Filter", cx));
+        let log_filter = cx.new(|cx| TextInput::new("Filter lines", cx));
 
         let subs = vec![
             cx.subscribe(&list_filter, |this, _, ev: &InputEvent, cx| {
@@ -227,6 +234,12 @@ impl KubeHuman {
             }),
             cx.subscribe_in(&search_input, window, Self::on_search_event),
             cx.subscribe_in(&picker_input, window, Self::on_picker_event),
+            cx.subscribe(&log_filter, |this, input, ev: &InputEvent, cx| {
+                if *ev == InputEvent::Changed {
+                    let text = input.read(cx).text().to_string();
+                    this.on_log_filter(text, cx);
+                }
+            }),
         ];
 
         // R15: auto-refresh at the chosen interval.
@@ -276,6 +289,10 @@ impl KubeHuman {
             search_pending: false,
             search_task: None,
             search_open: None,
+            logs: None,
+            log_filter,
+            log_scroll: UniformListScrollHandle::new(),
+            log_seq: 0,
             detail_scroll: ScrollHandle::new(),
             selection: None,
             popover: None,
@@ -336,6 +353,7 @@ impl KubeHuman {
         self.expanded.clear();
         self.custom_type = None;
         self.context = Some(name.clone());
+        self.sync_logs(cx);
         if !self.states.contains_key(&name) {
             let default_ns = self
                 .configs
@@ -722,6 +740,7 @@ impl KubeHuman {
             self.expanded.clear();
             self.custom_type = None;
             self.page = page;
+            self.sync_logs(cx);
             let placeholder = match page {
                 Page::Secrets => "Filter secrets",
                 Page::ConfigMaps => "Filter ConfigMaps",
@@ -747,6 +766,7 @@ impl KubeHuman {
         self.selection = None;
         if self.page == Page::Search {
             self.browse_open = None;
+            self.sync_logs(cx);
         }
         let slot = match self.page {
             Page::Search => &mut self.search_open,
@@ -838,6 +858,8 @@ impl KubeHuman {
     /// R17: ⌘C copies only the selected part. Secret text goes through the concealed clipboard.
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
         let Some(sel) = self.selection.as_ref() else {
+            // L11: with no text selected, ⌘C copies the selected log line.
+            self.copy_log_line(cx);
             return;
         };
         let range = sel.range();
@@ -926,6 +948,7 @@ impl KubeHuman {
         self.search_in = scope;
         self.search_open = None;
         self.browse_open = None;
+        self.sync_logs(cx);
         self.run_search(cx);
     }
 

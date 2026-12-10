@@ -2,6 +2,7 @@
 
 pub mod browse;
 pub mod ips;
+pub mod logs;
 pub mod model;
 pub mod scope;
 pub mod search;

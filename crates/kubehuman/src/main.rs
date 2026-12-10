@@ -6,6 +6,7 @@ mod assets;
 mod browse;
 mod clipboard;
 mod input;
+mod logs;
 mod pages;
 mod settings;
 #[cfg(feature = "screenshot")]

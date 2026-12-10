@@ -113,6 +113,69 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
         v.selection = None;
         cx.notify();
     })?;
+    // Logs (L1–L13) on the crash-looping Pod: JSON lines, inspector, filter, previous run.
+    handle.update(cx, |v, _, cx| v.set_detail_tab(DetailTab::Logs, cx))?;
+    wait(1000).await;
+    handle.update(cx, |v, _, _| {
+        let l = v
+            .logs
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("logs should load"))?;
+        anyhow::ensure!(
+            l.lines.len() == 240,
+            "expected 240 lines, got {}",
+            l.lines.len()
+        );
+        anyhow::ensure!(l.levels_seen, "JSON levels should be detected");
+        Ok(())
+    })??;
+    shot("l1-logs", cx)?;
+    handle.update(cx, |v, _, cx| {
+        let seq = v.logs.as_ref().and_then(|l| {
+            l.shown.iter().copied().find(|&s| {
+                l.lines
+                    .get((s - l.first_seq) as usize)
+                    .is_some_and(|x| x.level == Some(kh_core::logs::Level::Error))
+            })
+        });
+        if let Some(l) = v.logs.as_mut() {
+            l.selected = seq;
+        }
+        cx.notify();
+    })?;
+    wait(300).await;
+    shot("l2-inspector", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.log_filter.update(cx, |i, cx| i.set_text("stripe", cx));
+    })?;
+    wait(300).await;
+    shot("l3-filter", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.log_filter.update(cx, |i, cx| i.set_text("", cx));
+        if let Some(l) = v.logs.as_mut() {
+            l.selected = None;
+        }
+        // L4: the crash-looping container offers its previous run.
+        v.restart_logs(|_, prev, _, _| *prev = true, cx);
+    })?;
+    wait(800).await;
+    shot("l4-previous", cx)?;
+    handle.update(cx, |v, _, cx| {
+        v.restart_logs(
+            |_, prev, follow, _| {
+                *prev = false;
+                *follow = true;
+            },
+            cx,
+        )
+    })?;
+    wait(2500).await;
+    handle.update(cx, |v, _, _| {
+        let n = v.logs.as_ref().map_or(0, |l| l.lines.len());
+        anyhow::ensure!(n > 240, "follow should stream new lines, have {n}");
+        Ok(())
+    })??;
+    shot("l5-follow", cx)?;
     handle.update(cx, |v, _, cx| v.set_detail_tab(DetailTab::Summary, cx))?;
     handle.update(cx, |v, w, cx| v.show_page(Page::StatefulSets, w, cx))?;
     wait(1200).await;
@@ -127,6 +190,27 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     )?;
     wait(300).await;
     shot("b4-statefulsets", cx)?;
+    // L13: a 403 on pods/log reads "No access to logs".
+    handle.update(cx, |v, _, cx| {
+        v.open_object(ResType::pods(), "payments/ledger-1".into(), cx);
+        v.set_detail_tab(DetailTab::Logs, cx);
+    })?;
+    wait(800).await;
+    handle.update(cx, |v, _, _| {
+        let msg = v
+            .logs
+            .as_ref()
+            .and_then(|l| l.error.as_ref())
+            .map(|e| e.message.clone());
+        anyhow::ensure!(
+            msg.as_deref()
+                .is_some_and(|m| m.starts_with("No access to logs")),
+            "expected a no-access error, got {msg:?}"
+        );
+        Ok(())
+    })??;
+    shot("l6-no-access", cx)?;
+    handle.update(cx, |v, _, cx| v.set_detail_tab(DetailTab::Summary, cx))?;
     handle.update(cx, |v, w, cx| v.show_page(Page::CronJobs, w, cx))?;
     wait(1200).await;
     handle.update(

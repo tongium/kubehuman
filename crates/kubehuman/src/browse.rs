@@ -83,6 +83,8 @@ pub enum DetailTab {
     #[default]
     Summary,
     Yaml,
+    /// Pods only (logs spec L1).
+    Logs,
 }
 
 /// The object shown in the browse detail pane.
@@ -309,6 +311,8 @@ impl KubeHuman {
                     None if l.error.is_none() => l.fetched_at = Some(now_unix()),
                     None => {}
                 }
+                // A Pod opened before its list arrived can start its logs now.
+                self.sync_logs(cx);
             }
         }
         cx.notify();
@@ -381,6 +385,7 @@ impl KubeHuman {
             self.detail_scroll
                 .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         }
+        self.sync_logs(cx);
         cx.notify();
     }
 
@@ -447,10 +452,11 @@ impl KubeHuman {
     pub(crate) fn set_detail_tab(&mut self, tab: DetailTab, cx: &mut Context<Self>) {
         self.detail_tab = tab;
         self.selection = None;
+        self.sync_logs(cx);
         cx.notify();
     }
 
-    fn opened(&self) -> Option<(ResType, Arc<RawObject>)> {
+    pub(crate) fn opened(&self) -> Option<(ResType, Arc<RawObject>)> {
         let open = self.browse_open.as_ref()?;
         let obj = self
             .list_state(&open.res)?
@@ -942,6 +948,7 @@ impl KubeHuman {
         let key = obj.key();
         let name = obj.name.clone();
         let tab = self.detail_tab;
+        let is_pod = obj.kind == "Pod";
         let api_version = obj
             .body
             .get("apiVersion")
@@ -1007,11 +1014,33 @@ impl KubeHuman {
                         tab_button(t, "tab-yaml", "YAML", tab == DetailTab::Yaml).on_click(
                             cx.listener(|this, _, _, cx| this.set_detail_tab(DetailTab::Yaml, cx)),
                         ),
-                    ),
+                    )
+                    .when(is_pod, |d| {
+                        d.child(
+                            tab_button(t, "tab-logs", "Logs", tab == DetailTab::Logs).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.set_detail_tab(DetailTab::Logs, cx)
+                                }),
+                            ),
+                        )
+                    }),
             );
 
+        // L1: logs fill the pane and scroll on their own.
+        if tab == DetailTab::Logs && is_pod {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .child(header)
+                .child(self.render_logs(t, obj, cx))
+                .into_any_element();
+        }
+
         let body: AnyElement = match tab {
-            DetailTab::Summary => self.render_summary(t, obj, &key, now, cx),
+            DetailTab::Summary | DetailTab::Logs => self.render_summary(t, obj, &key, now, cx),
             DetailTab::Yaml => {
                 let (yaml, tokens) = self.yaml_for(obj);
                 let colours = ui::yaml_highlights(t, &tokens);

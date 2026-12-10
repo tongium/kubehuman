@@ -3,6 +3,7 @@
 pub mod browse;
 mod convert;
 mod error;
+pub mod logs;
 pub mod shell;
 
 use std::collections::HashMap;
@@ -116,6 +117,8 @@ pub struct Backend {
     pub(crate) runtime: tokio::runtime::Runtime,
     /// B-spec: one client per context, so exec-plugin logins run once, not per list.
     pub(crate) clients: ClientCache,
+    /// Logs: clients without a read timeout, so a quiet followed log isn't cut off (L5).
+    pub(crate) log_clients: ClientCache,
 }
 
 pub(crate) type ClientCache = Arc<Mutex<HashMap<String, Client>>>;
@@ -130,6 +133,7 @@ impl Backend {
         Ok(Self {
             runtime,
             clients: Arc::default(),
+            log_clients: Arc::default(),
         })
     }
 
@@ -164,14 +168,34 @@ pub(crate) async fn cached_client(
     if let Some(c) = cache.lock().ok().and_then(|m| m.get(context).cloned()) {
         return Ok(c);
     }
-    let client = client_for(kubeconfig, context).await?;
+    let client = client_for(kubeconfig, context, Some(Duration::from_secs(60))).await?;
     if let Ok(mut m) = cache.lock() {
         m.insert(context.to_string(), client.clone());
     }
     Ok(client)
 }
 
-async fn client_for(kubeconfig: Kubeconfig, context: &str) -> Result<Client, KhError> {
+/// A client for `context` with no read timeout, built once and reused (logs).
+pub(crate) async fn cached_stream_client(
+    cache: &ClientCache,
+    kubeconfig: Kubeconfig,
+    context: &str,
+) -> Result<Client, KhError> {
+    if let Some(c) = cache.lock().ok().and_then(|m| m.get(context).cloned()) {
+        return Ok(c);
+    }
+    let client = client_for(kubeconfig, context, None).await?;
+    if let Ok(mut m) = cache.lock() {
+        m.insert(context.to_string(), client.clone());
+    }
+    Ok(client)
+}
+
+async fn client_for(
+    kubeconfig: Kubeconfig,
+    context: &str,
+    read_timeout: Option<Duration>,
+) -> Result<Client, KhError> {
     let opts = KubeConfigOptions {
         context: Some(context.to_string()),
         ..Default::default()
@@ -180,7 +204,7 @@ async fn client_for(kubeconfig: Kubeconfig, context: &str) -> Result<Client, KhE
         .await
         .map_err(|e| KhError::new(ErrorKind::Config, e.to_string()))?;
     config.connect_timeout = Some(Duration::from_secs(10));
-    config.read_timeout = Some(Duration::from_secs(60));
+    config.read_timeout = read_timeout;
     Client::try_from(config).map_err(|e| error::classify(&e))
 }
 
