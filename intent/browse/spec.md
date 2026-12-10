@@ -53,5 +53,5 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
 
 ## Out of scope
 - Standalone Pods, Jobs and ReplicaSets pages, DaemonSets, Ingresses and other kinds not listed in B1.
-- Pod logs, exec and port-forward (parent intent).
+- Exec and port-forward (parent intent). Pod logs: [../logs/spec.md](../logs/spec.md).
 - Live watching. Carried forward from the parent spec.

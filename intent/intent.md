@@ -26,7 +26,7 @@ Anyone with cluster access can, in seconds and without knowing `kubectl`:
 - Nothing installed in the cluster.
 - Secret values are never written to disk or logs, never sent off the machine, and stay hidden until revealed.
 - Stays responsive on large clusters.
-- **Out of scope:** editing resources, metrics and logs, replacing kubectl, Helm or GitOps tools.
+- **Out of scope:** editing resources, replacing kubectl, Helm or GitOps tools. Pod logs and resource usage were added later: see [logs](logs/intent.md) and [usage](usage/intent.md).
 
 ## Open questions
 - Form factor?

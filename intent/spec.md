@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review.
 - search config;
 - filter by namespace.
 
-Browsing resources: [browse/spec.md](./browse/spec.md).
+Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md).
 
 ## Requirements
 
@@ -104,7 +104,7 @@ Browsing resources: [browse/spec.md](./browse/spec.md).
 | Form factor | Desktop app (Rust + GPUI). |
 | Secret value search | Allowed, behind a toggle that's off by default, with matches masked (R10). |
 | Multi-cluster search | Not in v1. Carried forward. |
-| Pod logs | Out of scope for v1. |
+| Pod logs | Added after v1: [logs/spec.md](./logs/spec.md). |
 | Live updates | Snapshot plus Refresh (R15). Watching for live updates is carried forward. |
 | Browse resources | [browse/spec.md](./browse/spec.md). |
 
