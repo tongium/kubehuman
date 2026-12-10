@@ -38,6 +38,29 @@ pub fn show(_cx: &mut App) {
     app.activate();
 }
 
+/// Sets the Dock icon, which a binary run outside an `.app` bundle lacks.
+/// The About panel shows the same icon.
+#[cfg(target_os = "macos")]
+pub fn set_app_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    const ICON: &[u8] = include_bytes!("../assets/app-icon/icon-1024.png");
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(ICON);
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    // SAFETY: called on the main thread with a valid image.
+    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_app_icon() {}
+
 /// Elsewhere there's no native panel; the version is logged instead.
 #[cfg(not(target_os = "macos"))]
 pub fn show(_cx: &mut App) {

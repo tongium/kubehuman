@@ -233,6 +233,7 @@ pub enum Icon {
     Network,
     Puzzle,
     Close,
+    Settings,
 }
 
 impl Icon {
@@ -252,6 +253,7 @@ impl Icon {
             Icon::Network => "icons/network.svg",
             Icon::Puzzle => "icons/puzzle.svg",
             Icon::Close => "icons/x.svg",
+            Icon::Settings => "icons/sliders.svg",
         }
     }
 }

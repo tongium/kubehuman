@@ -9,8 +9,8 @@ use gpui::{
 use kh_core::{Kind, Namespaces};
 
 use crate::app::{
-    CopySelection, KubeHuman, OpenContextPicker, OpenNamespacePicker, Page, Popover, Refresh,
-    ShowSearch, ShowSecrets,
+    CopySelection, Dismiss, KubeHuman, OpenContextPicker, OpenNamespacePicker, OpenSettings, Page,
+    Popover, Refresh, ShowSearch, ShowSecrets,
 };
 use crate::settings::Column;
 use crate::theme::Theme;
@@ -75,6 +75,10 @@ impl Render for KubeHuman {
                 cx.listener(|this, _: &ShowSecrets, w, cx| this.show_page(Page::Secrets, w, cx)),
             )
             .on_action(cx.listener(|this, _: &ShowSearch, w, cx| this.focus_search(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, w, cx| {
+                this.open_popover(Popover::Settings, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Dismiss, w, cx| this.close_popover(w, cx)))
             .child(self.render_topbar(&t, cx))
             .child(
                 div()
@@ -154,8 +158,6 @@ impl KubeHuman {
     fn render_topbar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.state();
         let (dot, _, _) = self.status_line(t);
-        let auto = crate::settings::refresh_label(self.settings.refresh_secs);
-        let auto_open = self.popover == Some(Popover::AutoRefresh);
         // e.g. `gke_project_zone_name` → `name`; the bottom bar shows it in full.
         let ctx_name = self
             .context
@@ -207,28 +209,9 @@ impl KubeHuman {
             )
             .child(div().flex_1())
             .child(
-                div()
-                    .id("auto-refresh")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(28.))
-                    .px(px(10.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(if auto_open { t.accent } else { t.border_strong })
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .tooltip(ui::tip("Auto-refresh interval"))
-                    .child(div().text_color(t.faint).child("Auto"))
-                    .child(auto)
-                    .child(div().text_color(t.faint).child("▾"))
-                    .on_click(
-                        cx.listener(|this, _, w, cx| {
-                            this.open_popover(Popover::AutoRefresh, w, cx)
-                        }),
-                    ),
+                ui::icon_button(t, "settings", ui::Icon::Settings, "Settings (⌘,)").on_click(
+                    cx.listener(|this, _, w, cx| this.open_popover(Popover::Settings, w, cx)),
+                ),
             )
             .child(self.refresh_button(t, cx))
     }
@@ -359,6 +342,12 @@ impl KubeHuman {
                         },
                     ),
             )
+            .when(self.settings.refresh_secs > 0, |d| {
+                d.child(div().flex_none().text_color(t.faint).child(format!(
+                    "Auto {}",
+                    crate::settings::refresh_label(self.settings.refresh_secs)
+                )))
+            })
             .child(div().flex_none().text_color(status_color).child(status))
     }
 
@@ -656,16 +645,17 @@ impl KubeHuman {
         }
     }
 
-    fn render_popover(&self, p: Popover, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let left = match p {
-            Popover::Context => Some(TRAFFIC_LIGHTS_W),
-            Popover::Namespace => Some(TRAFFIC_LIGHTS_W + CONTEXT_PILL_W + PILL_GAP),
-            Popover::AutoRefresh => None,
-        };
-        let body = match p {
-            Popover::Context => self.render_context_list(t, cx).into_any_element(),
-            Popover::Namespace => self.render_namespace_list(t, cx).into_any_element(),
-            Popover::AutoRefresh => self.render_refresh_choices(t, cx).into_any_element(),
+    fn render_popover(&self, p: Popover, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (left, body) = match p {
+            Popover::Context => (
+                TRAFFIC_LIGHTS_W,
+                self.render_context_list(t, cx).into_any_element(),
+            ),
+            Popover::Namespace => (
+                TRAFFIC_LIGHTS_W + CONTEXT_PILL_W + PILL_GAP,
+                self.render_namespace_list(t, cx).into_any_element(),
+            ),
+            Popover::Settings => return self.render_settings(t, cx).into_any_element(),
         };
         div()
             .absolute()
@@ -687,12 +677,9 @@ impl KubeHuman {
                     .occlude()
                     .absolute()
                     .top(px(TOPBAR_H - 4.))
-                    .when_some(left, |d, l| {
-                        // Full context names can be long (gke_project_zone_name).
-                        let w = if p == Popover::Context { 520. } else { 380. };
-                        d.left(px(l)).w(px(w))
-                    })
-                    .when(left.is_none(), |d| d.right(px(12.)).w(px(180.)))
+                    .left(px(left))
+                    // Full context names can be long (gke_project_zone_name).
+                    .w(px(if p == Popover::Context { 520. } else { 380. }))
                     .max_h(px(460.))
                     .flex()
                     .flex_col()
@@ -702,68 +689,192 @@ impl KubeHuman {
                     .rounded(px(10.))
                     .shadow_lg()
                     .overflow_hidden()
-                    .when(left.is_some(), |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .h(px(40.))
-                                .px(px(12.))
-                                .border_b_1()
-                                .border_color(t.border)
-                                .child(
-                                    gpui::svg()
-                                        .flex_none()
-                                        .path(ui::Icon::Search.path())
-                                        .size(px(13.))
-                                        .text_color(t.faint),
-                                )
-                                .child(self.picker_input.clone()),
-                        )
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(40.))
+                            .px(px(12.))
+                            .border_b_1()
+                            .border_color(t.border)
+                            .child(
+                                gpui::svg()
+                                    .flex_none()
+                                    .path(ui::Icon::Search.path())
+                                    .size(px(13.))
+                                    .text_color(t.faint),
+                            )
+                            .child(self.picker_input.clone()),
+                    )
                     .child(body),
             )
+            .into_any_element()
     }
 
-    fn render_refresh_choices(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Settings sheet (⌘,): options that rarely change. Esc or a click outside closes it.
+    fn render_settings(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.settings.refresh_secs;
-        div()
-            .flex()
-            .flex_col()
-            .p(px(6.))
-            .child(
+        let clear = self.settings.clear_clipboard;
+        let columns_default = self.settings.columns == crate::settings::Columns::default();
+        let row = |title: &'static str, hint: &'static str| {
+            div().flex().items_center().gap(px(16.)).py(px(12.)).child(
                 div()
-                    .px(px(10.))
-                    .pt(px(4.))
-                    .pb(px(6.))
-                    .child(ui::label(t, "AUTO-REFRESH")),
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(2.))
+                    .child(div().text_color(t.text).child(title))
+                    .child(div().text_size(px(11.)).text_color(t.muted).child(hint)),
             )
+        };
+        let segmented = div()
+            .flex()
+            .flex_none()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(7.))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.border_strong)
             .children(
                 crate::settings::REFRESH_CHOICES
                     .iter()
                     .map(|&(secs, label)| {
+                        let on = secs == current;
                         div()
                             .id(("refresh-every", secs as usize))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(6.))
+                            .px(px(9.))
+                            .py(px(3.))
+                            .rounded(px(5.))
+                            .text_size(px(12.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(t.hover))
-                            .child(
-                                div()
-                                    .w(px(12.))
-                                    .text_color(t.accent)
-                                    .child(if secs == current { "✓" } else { "" }),
-                            )
+                            .when(on, |d| d.bg(t.accent).text_color(t.accent_text))
+                            .when(!on, |d| d.text_color(t.muted).hover(|s| s.bg(t.hover)))
                             .child(label)
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.set_refresh_interval(secs, w, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_refresh_interval(secs, cx)
                             }))
                     }),
+            );
+        let reset = div()
+            .id("reset-columns")
+            .flex_none()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.border_strong)
+            .text_size(px(12.))
+            .when(columns_default, |d| d.text_color(t.faint))
+            .when(!columns_default, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .on_click(cx.listener(|this, _, _, cx| this.reset_columns(cx)))
+            })
+            .child("Reset");
+        let section = |name: &'static str| div().pt(px(14.)).child(ui::label(t, name));
+
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("settings-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(gpui::black().opacity(if t.dark { 0.45 } else { 0.18 }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| this.close_popover(w, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings")
+                    .occlude()
+                    .w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .bg(t.raised)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .rounded(px(12.))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(44.))
+                            .pl(px(18.))
+                            .pr(px(8.))
+                            .border_b_1()
+                            .border_color(t.border)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Settings"),
+                            )
+                            .child(
+                                ui::icon_button(
+                                    t,
+                                    "settings-close",
+                                    ui::Icon::Close,
+                                    "Close (Esc)",
+                                )
+                                .on_click(cx.listener(|this, _, w, cx| this.close_popover(w, cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .px(px(18.))
+                            .pb(px(6.))
+                            .child(section("DATA"))
+                            .child(
+                                row("Auto-refresh", "Re-fetch the snapshot in the background.")
+                                    .child(segmented),
+                            )
+                            .child(ui::divider(t))
+                            .child(section("CLIPBOARD"))
+                            .child(
+                                row(
+                                    "Clear copied secrets after 30s",
+                                    "Only if nothing else was copied since.",
+                                )
+                                .child(
+                                    div()
+                                        .id("clear-clipboard")
+                                        .cursor_pointer()
+                                        .child(ui::checkbox(t, clear))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_clear_clipboard(cx)
+                                        })),
+                                ),
+                            )
+                            .child(ui::divider(t))
+                            .child(section("LAYOUT"))
+                            .child(
+                                row("Column widths", "Drag column edges to resize.").child(reset),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(18.))
+                            .py(px(10.))
+                            .border_t_1()
+                            .border_color(t.border)
+                            .text_size(px(11.))
+                            .text_color(t.faint)
+                            .child(format!("kubehuman {}", crate::about::VERSION)),
+                    ),
             )
     }
 

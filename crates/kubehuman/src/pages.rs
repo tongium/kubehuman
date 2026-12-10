@@ -642,20 +642,6 @@ impl KubeHuman {
                             .into_any_element(),
                     );
                 }
-                extra = Some(
-                    div()
-                        .id("clear-clipboard")
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .text_color(t.muted)
-                        .child(ui::checkbox(t, self.settings.clear_clipboard))
-                        .child("Clear clipboard 30s after copying")
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_clear_clipboard(cx)))
-                        .into_any_element(),
-                );
             }
             Kind::ConfigMap => {
                 let Some(c) = snap.config_map(&r) else {

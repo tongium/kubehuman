@@ -42,7 +42,7 @@ Browsing resources: [browse/spec.md](./browse/spec.md).
 
 ### Freshness
 - **R15.** Data is a snapshot cached in memory per context. A **Refresh** action re-fetches it, and the time of the last update is shown.
-  - Auto-refresh: Off (default), 15s, 30s, 1m or 5m, saved in settings.
+  - Auto-refresh: Off (default), 15s, 30s, 1m or 5m, set in Settings. When on, the bottom bar shows it.
   - A refresh keeps the current snapshot on screen and swaps in the new one when it's complete. If it fails, the old snapshot stays and "Update failed" is shown.
   - While a refresh runs, the Refresh icon spins and further refreshes (click, ⌘R, auto) are ignored. No "Updating…" text.
 
@@ -77,10 +77,11 @@ Browsing resources: [browse/spec.md](./browse/spec.md).
 - **Clipboard:**
   - Copying uses GPUI's clipboard API.
   - On macOS, copied values get the concealed-type marker so clipboard managers can skip them. This is written with AppKit directly, since GPUI's clipboard can't set it.
-  - An optional auto-clear after 30s is available. **Off by default** (resolves concern 4). It only clears if nothing else was copied since.
+  - An optional auto-clear after 30s, set in Settings. **Off by default** (resolves concern 4). It only clears if nothing else was copied since.
 - **Persistence:** only a settings file (`~/Library/Application Support/kubehuman/settings.json`), holding the namespace filter per context, the auto-clear toggle and the auto-refresh interval. It never holds values. `tracing` logs never include values.
 - **Errors (R4):** exec-plugin failures show only the command name, exit status and stderr, never stdout (it carries the token).
-- **UI:** top bar (context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, auto-refresh interval, Refresh icon); slim bottom bar (full context and cluster names, load state, last-update time); sidebar (search field, then kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. App menu: About kubehuman (native panel with the version), Services, Quit. Light and dark follow the system. Keys: ⌘K context, ⇧⌘N namespaces, ⌘1 Secrets, ⌘2/⌘F search field, ⌘R refresh.
+- **UI:** top bar (context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (search field, then kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch.
+- **Settings (⌘, or the toolbar icon):** a sheet for options that rarely change: auto-refresh interval, clipboard auto-clear, reset column widths. Esc or a click outside closes it. Frequent controls (context, namespaces, search filters, Secret values) stay in place. Light and dark follow the system. Keys: ⌘K context, ⇧⌘N namespaces, ⌘1 Secrets, ⌘2/⌘F search field, ⌘R refresh, ⌘, settings.
 
 ## How each constraint is met
 | Constraint | How |
@@ -105,6 +106,6 @@ Browsing resources: [browse/spec.md](./browse/spec.md).
 1. **GPUI is pre-1.0 and changes often:** pin a version and keep GPUI code inside the `kubehuman` crate.
 2. **Platforms:** macOS first, then Linux? *Needs a decision.* Built and tested on macOS only.
 3. **Exec-plugin login:** test against EKS, GKE and OIDC clusters.
-4. **Clipboard leaks a copied secret:** auto-clear is off by default, as a toggle in the secret view. *Product owner to confirm.*
+4. **Clipboard leaks a copied secret:** auto-clear is off by default, as a toggle in Settings. *Product owner to confirm.*
 5. **Cluster-wide `list secrets`:** it uses memory, and it may set off audit alerts. Handled by R16.
 6. **Residual plaintext:** the HTTP response body and JSON decoding briefly hold secret bytes before they're wrapped, and revealed text is copied into the UI's text layout and its event handlers. These copies aren't zeroized. The R17 selection buffer is zeroized on drop.

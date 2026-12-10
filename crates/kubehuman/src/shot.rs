@@ -278,6 +278,29 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     wait(500).await;
     shot("6-namespace-picker", cx)?;
 
+    // Settings sheet: auto-refresh, clipboard auto-clear, column reset.
+    handle.update(cx, |v, w, cx| {
+        v.close_popover(w, cx);
+        v.settings.columns.list += 40.;
+        v.open_popover(Popover::Settings, w, cx);
+        v.set_refresh_interval(30, cx);
+        v.toggle_clear_clipboard(cx);
+    })?;
+    wait(300).await;
+    shot("6b-settings", cx)?;
+    handle.update(cx, |v, w, cx| {
+        v.reset_columns(cx);
+        anyhow::ensure!(
+            v.settings.columns == crate::settings::Columns::default(),
+            "reset restores default widths"
+        );
+        v.set_refresh_interval(0, cx);
+        v.toggle_clear_clipboard(cx);
+        v.close_popover(w, cx);
+        anyhow::ensure!(v.popover.is_none(), "settings should close");
+        Ok(())
+    })??;
+
     handle.update(cx, |v, w, cx| {
         v.close_popover(w, cx);
         v.set_context("offline-cluster".into(), w, cx);

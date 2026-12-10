@@ -35,6 +35,8 @@ actions!(
         ShowSearch,
         CopySelection,
         About,
+        OpenSettings,
+        Dismiss,
         Quit
     ]
 );
@@ -48,6 +50,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-2", ShowSearch, None),
         KeyBinding::new("cmd-f", ShowSearch, None),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("escape", Dismiss, Some("KubeHuman")),
         KeyBinding::new("cmd-c", CopySelection, Some("KubeHuman")),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -56,6 +60,8 @@ pub fn bind_keys(cx: &mut App) {
         name: "kubehuman".into(),
         items: vec![
             MenuItem::action("About kubehuman", About),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
@@ -82,7 +88,8 @@ pub enum Page {
 pub enum Popover {
     Context,
     Namespace,
-    AutoRefresh,
+    /// Rarely changed options: auto-refresh, clipboard, layout.
+    Settings,
 }
 
 /// The resource shown in a detail pane, and which keys are revealed (R6).
@@ -466,10 +473,16 @@ impl KubeHuman {
         }
     }
 
-    pub fn set_refresh_interval(&mut self, secs: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_refresh_interval(&mut self, secs: u64, cx: &mut Context<Self>) {
         self.settings.refresh_secs = secs;
         self.settings.save();
-        self.close_popover(window, cx);
+        cx.notify();
+    }
+
+    pub fn reset_columns(&mut self, cx: &mut Context<Self>) {
+        self.settings.columns = Default::default();
+        self.settings.save();
+        cx.notify();
     }
 
     /// Results from an older request (or another context) are dropped.
@@ -566,7 +579,9 @@ impl KubeHuman {
         }
         self.popover = Some(p);
         self.picker_index = 0;
-        if p == Popover::AutoRefresh {
+        if p == Popover::Settings {
+            // Esc reaches the Dismiss binding, not a focused text field.
+            window.focus(&self.focus, cx);
             cx.notify();
             return;
         }
@@ -577,7 +592,7 @@ impl KubeHuman {
                 Some(Namespaces::Forbidden) => "Type a namespace and press Enter",
                 _ => "Filter namespaces…",
             },
-            Popover::AutoRefresh => "",
+            Popover::Settings => "",
         };
         self.picker_input.update(cx, |i, cx| {
             i.set_placeholder(placeholder);
@@ -653,7 +668,7 @@ impl KubeHuman {
         let count = match p {
             Popover::Context => self.context_matches(cx).len(),
             Popover::Namespace => self.namespace_matches(cx).len(),
-            Popover::AutoRefresh => return,
+            Popover::Settings => return,
         };
         match ev {
             InputEvent::Changed => self.picker_index = 0,
@@ -682,7 +697,7 @@ impl KubeHuman {
                         self.picker_input.update(cx, |i, cx| i.set_text("", cx));
                     }
                 }
-                Popover::AutoRefresh => {}
+                Popover::Settings => {}
             },
         }
         cx.notify();

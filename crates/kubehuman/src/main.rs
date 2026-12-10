@@ -47,6 +47,7 @@ fn main() {
     application()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
+            about::set_app_icon();
             input::bind_keys(cx);
             app::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1240.), px(780.)), cx);
