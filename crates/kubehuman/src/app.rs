@@ -220,6 +220,8 @@ pub struct KubeHuman {
     pub(crate) picker_index: usize,
     scope_before: Option<NamespaceScope>,
 
+    /// Settings → Reset settings was clicked once and waits for a second click.
+    pub(crate) confirm_reset: bool,
     pub(crate) toast: Option<Toast>,
     toast_seq: u64,
     fetch_task: Option<Task<()>>,
@@ -331,6 +333,7 @@ impl KubeHuman {
             picker_input,
             picker_index: 0,
             scope_before: None,
+            confirm_reset: false,
             toast: None,
             toast_seq: 0,
             fetch_task: None,
@@ -540,6 +543,49 @@ impl KubeHuman {
         cx.notify();
     }
 
+    pub fn set_keep_running(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.keep_running = on;
+        self.settings.save();
+        cx.notify();
+    }
+
+    /// Spec Settings → Clear cache: swaps in a fresh view (its own kubeconfig read,
+    /// no data, no tasks) on the same context. The old view's work stops as it drops.
+    pub fn clear_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rebuild("Cache cleared", window, cx);
+    }
+
+    /// Spec Settings → Reset settings: the first click asks, the second resets.
+    pub fn reset_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.confirm_reset {
+            self.confirm_reset = true;
+            cx.notify();
+            return;
+        }
+        Settings::delete();
+        self.rebuild("Settings reset", window, cx);
+    }
+
+    fn rebuild(&mut self, done: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.backend.clear_clients();
+        let backend = self.backend.clone();
+        let context = self.context.clone();
+        window.defer(cx, move |window, cx| {
+            let view = window.replace_root(cx, |window, cx| KubeHuman::new(backend, window, cx));
+            view.update(cx, |v, cx| {
+                let known = v.configs.as_ref().is_some_and(|c| {
+                    context
+                        .as_ref()
+                        .is_some_and(|n| c.contexts.iter().any(|x| &x.name == n))
+                });
+                if known && let Some(ctx) = context {
+                    v.set_context(ctx, window, cx);
+                }
+                v.show_toast(done.to_string(), cx);
+            });
+        });
+    }
+
     /// Results from an older request (or another context) are dropped.
     fn apply(&mut self, generation: u64, ev: FetchEvent, cx: &mut Context<Self>) {
         if generation != self.generation {
@@ -666,6 +712,7 @@ impl KubeHuman {
 
     pub fn close_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.popover.take() else { return };
+        self.confirm_reset = false;
         if p == Popover::Namespace {
             let before = self.scope_before.take();
             let ctx = self.context.clone();

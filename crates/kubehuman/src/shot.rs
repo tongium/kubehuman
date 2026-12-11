@@ -665,9 +665,17 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
         v.open_popover(Popover::Settings, w, cx);
         v.set_refresh_interval(30, cx);
         v.toggle_clear_clipboard(cx);
-    })?;
+        v.set_keep_running(true, cx);
+        v.reset_settings(w, cx);
+        anyhow::ensure!(v.confirm_reset, "first reset click asks to confirm");
+        Ok(())
+    })??;
     wait(300).await;
     shot("6b-settings", cx)?;
+    anyhow::ensure!(
+        crate::settings::Settings::load().keep_running,
+        "keep in dock is saved"
+    );
     handle.update(cx, |v, w, cx| {
         v.reset_columns(cx);
         anyhow::ensure!(
@@ -676,10 +684,29 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
         );
         v.set_refresh_interval(0, cx);
         v.toggle_clear_clipboard(cx);
+        v.set_keep_running(false, cx);
         v.close_popover(w, cx);
         anyhow::ensure!(v.popover.is_none(), "settings should close");
+        anyhow::ensure!(!v.confirm_reset, "closing settings cancels the reset");
         Ok(())
     })??;
+
+    // Settings → Clear cache swaps in a fresh view on the same context.
+    let before = handle.update(cx, |v, w, cx| {
+        v.clear_cache(w, cx);
+        cx.entity_id()
+    })?;
+    wait(1500).await;
+    handle.update(cx, |v, _, cx| {
+        anyhow::ensure!(cx.entity_id() != before, "clear cache rebuilds the view");
+        anyhow::ensure!(
+            v.context.as_deref() == Some("demo-cluster"),
+            "clear cache keeps the context"
+        );
+        anyhow::ensure!(v.state().is_some_and(|s| s.complete), "reloaded");
+        Ok(())
+    })??;
+    shot("6c-cache-cleared", cx)?;
 
     handle.update(cx, |v, w, cx| {
         v.close_popover(w, cx);

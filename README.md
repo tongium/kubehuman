@@ -92,6 +92,8 @@ To update: `git pull`, then build and install again.
 | Usage | Nodes and Top pods need metrics-server. |
 | Disk space | Volumes needs `get` on `nodes/proxy`. |
 | Settings | Saved in `~/Library/Application Support/kubehuman/settings.json`. Secret values are never saved. |
+| Closing the window | Quits by default. Set **Keep in Dock** in Settings to keep it running and reopen from the Dock. |
+| Reset | Settings → Reset clears cached data (and re-reads the kubeconfig), or deletes the settings file. |
 
 ## Contributing
 See [CONTRIBUTING.md](./CONTRIBUTING.md).

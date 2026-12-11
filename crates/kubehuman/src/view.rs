@@ -894,6 +894,7 @@ impl KubeHuman {
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .min_w(px(0.))
                     .gap(px(2.))
                     .child(div().text_color(t.text).child(title))
                     .child(div().text_size(px(11.)).text_color(t.muted).child(hint)),
@@ -928,30 +929,80 @@ impl KubeHuman {
                             }))
                     }),
             );
-        let reset = div()
-            .id("reset-columns")
-            .flex_none()
-            .px(px(10.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(t.border_strong)
-            .text_size(px(12.))
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.border_strong)
+                .text_size(px(12.))
+                .child(label)
+        };
+        let reset = button("reset-columns", "Reset")
             .when(columns_default, |d| d.text_color(t.faint))
             .when(!columns_default, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(t.hover))
                     .on_click(cx.listener(|this, _, _, cx| this.reset_columns(cx)))
-            })
-            .child("Reset");
+            });
+        let keep = self.settings.keep_running;
+        let on_close = div()
+            .flex()
+            .flex_none()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(7.))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.border_strong)
+            .children(
+                [(false, "Quit"), (true, "Keep in Dock")].map(|(value, label)| {
+                    let on = value == keep;
+                    div()
+                        .id(("on-close", value as usize))
+                        .px(px(9.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(t.accent).text_color(t.accent_text))
+                        .when(!on, |d| d.text_color(t.muted).hover(|s| s.bg(t.hover)))
+                        .child(label)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.set_keep_running(value, cx)),
+                        )
+                }),
+            );
+        let clear_cache = button("clear-cache", "Clear")
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover))
+            .on_click(cx.listener(|this, _, w, cx| this.clear_cache(w, cx)));
+        let confirm = self.confirm_reset;
+        let reset_settings = button(
+            "reset-settings",
+            if confirm { "Click to confirm" } else { "Reset" },
+        )
+        .cursor_pointer()
+        .hover(|s| s.bg(t.hover))
+        .when(confirm, |d| d.text_color(t.danger).border_color(t.danger))
+        .on_click(cx.listener(|this, _, w, cx| this.reset_settings(w, cx)));
         let section = |name: &'static str| div().pt(px(14.)).child(ui::label(t, name));
         let body = div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h(px(0.))
             .child(
                 div()
+                    .id("settings-body")
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
                     .px(px(18.))
                     .pb(px(6.))
                     .child(section("DATA"))
@@ -978,10 +1029,36 @@ impl KubeHuman {
                     )
                     .child(ui::divider(t))
                     .child(section("LAYOUT"))
-                    .child(row("Column widths", "Drag column edges to resize.").child(reset)),
+                    .child(row("Column widths", "Drag column edges to resize.").child(reset))
+                    .child(ui::divider(t))
+                    .child(section("WINDOW"))
+                    .child(
+                        row(
+                            "When the window closes",
+                            "Keep in Dock: click the Dock icon to reopen.",
+                        )
+                        .child(on_close),
+                    )
+                    .child(ui::divider(t))
+                    .child(section("RESET"))
+                    .child(
+                        row(
+                            "Cached data",
+                            "Drop loaded data and cluster connections, then reload.",
+                        )
+                        .child(clear_cache),
+                    )
+                    .child(
+                        row(
+                            "All settings",
+                            "Restore defaults and delete the settings file.",
+                        )
+                        .child(reset_settings),
+                    ),
             )
             .child(
                 div()
+                    .flex_none()
                     .px(px(18.))
                     .py(px(10.))
                     .border_t_1()
@@ -990,7 +1067,7 @@ impl KubeHuman {
                     .text_color(t.faint)
                     .child(format!("kubehuman {}", crate::about::VERSION)),
             );
-        self.sheet(t, "settings", "Settings", 460., body.into_any_element(), cx)
+        self.sheet(t, "settings", "Settings", 500., body.into_any_element(), cx)
     }
 
     /// A centred modal sheet with a title and a close button. Esc or a click outside closes it.

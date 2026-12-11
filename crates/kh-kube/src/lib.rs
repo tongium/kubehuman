@@ -139,6 +139,16 @@ impl Backend {
         })
     }
 
+    /// Spec Settings → Clear cache: drops cached clients, so the next request
+    /// builds new ones from a fresh kubeconfig.
+    pub fn clear_clients(&self) {
+        for cache in [&self.clients, &self.log_clients] {
+            if let Ok(mut m) = cache.lock() {
+                m.clear();
+            }
+        }
+    }
+
     /// Starts a fetch and returns a channel of events. Dropping the receiver cancels it.
     pub fn fetch(
         &self,

@@ -17,6 +17,8 @@ pub struct Settings {
     pub refresh_secs: u64,
     /// Column widths in points, set by dragging their edges.
     pub columns: Columns,
+    /// Spec UI: closing the window leaves the app in the Dock instead of quitting.
+    pub keep_running: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -115,6 +117,16 @@ impl Settings {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
+    }
+
+    /// Spec Settings → Reset settings: back to defaults by deleting the file.
+    pub fn delete() {
+        let Some(p) = path() else { return };
+        if let Err(e) = std::fs::remove_file(&p)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("could not delete settings: {e}");
+        }
     }
 
     pub fn save(&self) {

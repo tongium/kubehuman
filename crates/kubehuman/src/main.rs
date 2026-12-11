@@ -52,25 +52,38 @@ fn main() {
         }
     };
 
-    application()
-        .with_assets(assets::Assets)
-        .run(move |cx: &mut App| {
-            about::set_app_icon();
-            input::bind_keys(cx);
-            keys::bind_keys(cx);
-            // One main window: closing it quits, so nothing keeps running in the background.
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
-            let opening = open_main_window(backend.clone(), cx);
-            #[allow(unused_variables)]
-            cx.spawn(async move |cx| {
-                let handle = opening.await?;
-                #[cfg(feature = "screenshot")]
-                shot::run(handle, cx).await?;
-                anyhow::Ok(())
-            })
-            .detach_and_log_err(cx);
-            cx.activate(true);
-        });
+    let app = application().with_assets(assets::Assets);
+    // Spec UI: with Keep in Dock, clicking the Dock icon opens a fresh window.
+    let reopen_backend = backend.clone();
+    app.on_reopen(move |cx| {
+        if cx.windows().is_empty() {
+            open_main_window(reopen_backend.clone(), cx).detach_and_log_err(cx);
+        }
+        cx.activate(true);
+    });
+    app.run(move |cx: &mut App| {
+        about::set_app_icon();
+        input::bind_keys(cx);
+        keys::bind_keys(cx);
+        // Closing the window drops its view and stops its work. The app quits too,
+        // unless Keep in Dock is set (read from disk: the view that saved it is gone).
+        cx.on_window_closed(|cx, _| {
+            if !settings::Settings::load().keep_running {
+                cx.quit();
+            }
+        })
+        .detach();
+        let opening = open_main_window(backend.clone(), cx);
+        #[allow(unused_variables)]
+        cx.spawn(async move |cx| {
+            let handle = opening.await?;
+            #[cfg(feature = "screenshot")]
+            shot::run(handle, cx).await?;
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
 }
 
 /// Opens the main KubeHuman window.
