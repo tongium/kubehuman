@@ -101,6 +101,9 @@ fn open_main_window(
                 traffic_light_position: Some(point(px(14.), px(15.))),
             }),
             window_min_size: Some(size(px(900.), px(560.))),
+            // The top bar moves the window itself (view.rs), so a drag in the search
+            // field selects text instead of moving the window.
+            app_owns_titlebar_drag: true,
             ..Default::default()
         },
         move |window, cx| cx.new(|cx| app::KubeHuman::new(backend, window, cx)),

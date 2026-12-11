@@ -1,8 +1,10 @@
-//! Config search over a snapshot (R9–R11).
+//! Config search over a snapshot (R9–R11), plus IPs (IP1) and names (N1).
 
 use std::ops::Range;
 
-use crate::ips::{IpHit, search_ips};
+use std::sync::Arc;
+
+use crate::ips::{IpEntry, IpHit, search_ips};
 use crate::model::{ConfigValue, EnvSource, Kind, ResourceRef};
 use crate::snapshot::{Snapshot, UsageIndex};
 use crate::text::{Snippet, find_ci, snippet};
@@ -33,15 +35,18 @@ pub enum SearchIn {
     Env,
     /// Find by IP (IP2).
     Ips,
+    /// Find by name (N2).
+    Names,
 }
 
 impl SearchIn {
-    pub const ALL: [SearchIn; 5] = [
+    pub const ALL: [SearchIn; 6] = [
         Self::All,
         Self::ConfigMaps,
         Self::Secrets,
         Self::Env,
         Self::Ips,
+        Self::Names,
     ];
 
     pub fn label(self) -> &'static str {
@@ -51,6 +56,7 @@ impl SearchIn {
             Self::Secrets => "Secrets",
             Self::Env => "Env vars",
             Self::Ips => "IPs",
+            Self::Names => "Names",
         }
     }
 
@@ -87,6 +93,8 @@ pub struct Hit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchGroup {
     pub resource: ResourceRef,
+    /// N3: byte range of a name match in `resource.name`.
+    pub name_match: Option<Range<usize>>,
     pub hits: Vec<Hit>,
     pub used_by: Vec<ResourceRef>,
 }
@@ -98,15 +106,30 @@ pub struct SearchResults {
     /// IP1: Pods, Services and Nodes with a matching address.
     pub ip_hits: Vec<IpHit>,
     pub ip_truncated: bool,
+    /// N1: Pods, Services and Nodes whose names match.
+    pub name_hits: Vec<NameHit>,
+}
+
+/// A Pod, Service or Node whose name matches (N1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameHit {
+    pub entry: Arc<IpEntry>,
+    /// Byte range of the match in `entry.name`.
+    pub matched: Range<usize>,
 }
 
 impl SearchResults {
     pub fn hit_count(&self) -> usize {
-        self.groups.iter().map(|g| g.hits.len()).sum::<usize>() + self.ip_hits.len()
+        let groups: usize = self
+            .groups
+            .iter()
+            .map(|g| g.hits.len() + usize::from(g.name_match.is_some()))
+            .sum();
+        groups + self.ip_hits.len() + self.name_hits.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.groups.is_empty() && self.ip_hits.is_empty()
+        self.groups.is_empty() && self.ip_hits.is_empty() && self.name_hits.is_empty()
     }
 }
 
@@ -120,9 +143,26 @@ pub fn search(snap: &Snapshot, q: &SearchQuery) -> SearchResults {
     if q.scope.has(SearchIn::Ips) {
         (out.ip_hits, out.ip_truncated) = search_ips(&snap.ips, needle, MAX_IP_HITS);
     }
+    let names = q.scope.has(SearchIn::Names);
+    if names {
+        for e in &snap.ips {
+            if let Some(matched) = find_ci(&e.name, needle) {
+                if out.name_hits.len() >= MAX_IP_HITS {
+                    out.truncated = true;
+                    break;
+                }
+                out.name_hits.push(NameHit {
+                    entry: e.clone(),
+                    matched,
+                });
+            }
+        }
+    }
+    let name_match = |name: &str| if names { find_ci(name, needle) } else { None };
     let usage = UsageIndex::build(&snap.workloads);
     let push = |out: &mut SearchResults, resource: ResourceRef, hits: Vec<Hit>| {
-        if hits.is_empty() {
+        let name_match = name_match(&resource.name);
+        if hits.is_empty() && name_match.is_none() {
             return false;
         }
         if out.groups.len() >= MAX_GROUPS {
@@ -136,32 +176,24 @@ pub fn search(snap: &Snapshot, q: &SearchQuery) -> SearchResults {
         };
         out.groups.push(SearchGroup {
             resource,
+            name_match,
             hits,
             used_by,
         });
         false
     };
 
-    let config_maps = if q.scope.has(SearchIn::ConfigMaps) {
-        &snap.config_maps[..]
-    } else {
-        &[]
-    };
-    let secrets = if q.scope.has(SearchIn::Secrets) {
-        &snap.secrets[..]
-    } else {
-        &[]
-    };
-    let workloads = if q.scope.has(SearchIn::Env) {
-        &snap.workloads[..]
-    } else {
-        &[]
-    };
+    // Contents are searched per chip; names (N2) under All and Names.
+    let in_cms = q.scope.has(SearchIn::ConfigMaps);
+    let in_secrets = q.scope.has(SearchIn::Secrets);
+    let in_env = q.scope.has(SearchIn::Env);
+    let pick = |on: bool| on || names;
 
-    for cm in config_maps {
+    for cm in snap.config_maps.iter().filter(|_| pick(in_cms)) {
         let hits = cm
             .data
             .iter()
+            .filter(|_| in_cms)
             .filter_map(|(key, value)| {
                 let key_match = find_ci(key, needle);
                 let (value_matched, value) = match value {
@@ -185,10 +217,11 @@ pub fn search(snap: &Snapshot, q: &SearchQuery) -> SearchResults {
         }
     }
 
-    for s in secrets {
+    for s in snap.secrets.iter().filter(|_| pick(in_secrets)) {
         let hits = s
             .data
             .iter()
+            .filter(|_| in_secrets)
             .filter_map(|(key, value)| {
                 let key_match = find_ci(key, needle);
                 let value_matched = q.include_secret_values && value.contains_ci(needle);
@@ -206,9 +239,9 @@ pub fn search(snap: &Snapshot, q: &SearchQuery) -> SearchResults {
         }
     }
 
-    for w in workloads {
+    for w in snap.workloads.iter().filter(|_| pick(in_env)) {
         let mut hits = Vec::new();
-        for e in &w.env {
+        for e in w.env.iter().filter(|_| in_env) {
             let label = format!("{}: {}", e.container, e.name);
             let key_match = find_ci(&e.name, needle).map(|r| {
                 let off = e.container.len() + 2;
@@ -237,7 +270,7 @@ pub fn search(snap: &Snapshot, q: &SearchQuery) -> SearchResults {
                 });
             }
         }
-        for b in w.bulk.iter().filter(|b| b.env) {
+        for b in w.bulk.iter().filter(|b| in_env && b.env) {
             let text = format!("envFrom {}/{}", b.kind.short(), b.name);
             if let Some(r) = find_ci(&text, needle) {
                 let container = b.container.clone().unwrap_or_default();
@@ -421,6 +454,77 @@ mod tests {
         assert!(run(SearchIn::Ips).groups.is_empty());
         assert!(run(SearchIn::ConfigMaps).ip_hits.is_empty());
         assert_eq!(run(SearchIn::All).hit_count(), 1);
+    }
+
+    #[test]
+    fn names_match_in_all_and_names_only() {
+        use crate::ips::{IpEntry, IpKind};
+        let mut snap = fixture();
+        snap.add_ips(vec![IpEntry {
+            kind: IpKind::Service,
+            namespace: Some("app".into()),
+            name: "Settings-svc".into(),
+            addresses: vec![],
+            facts: vec![],
+        }]);
+        let run = |scope| {
+            search(
+                &snap,
+                &SearchQuery {
+                    text: "settings".into(),
+                    include_secret_values: false,
+                    scope,
+                },
+            )
+        };
+        // N3: the ConfigMap matches by name only; no key or value contains "settings".
+        let names = run(SearchIn::Names);
+        let groups: Vec<_> = names
+            .groups
+            .iter()
+            .map(|g| (g.resource.kind, g.name_match.clone(), g.hits.len()))
+            .collect();
+        assert_eq!(
+            groups,
+            vec![
+                (Kind::ConfigMap, Some(0..8), 0),
+                (Kind::StatefulSet, Some(0..8), 0),
+            ]
+        );
+        assert_eq!(names.name_hits.len(), 1);
+        assert_eq!(names.name_hits[0].matched, 0..8);
+        assert_eq!(names.hit_count(), 3);
+        // All adds content matches: the Deployment reads `configmap/settings`.
+        assert_eq!(run(SearchIn::All).groups.len(), 3);
+        assert_eq!(run(SearchIn::All).name_hits.len(), 1);
+        // N2: content chips don't match names.
+        assert!(run(SearchIn::ConfigMaps).is_empty());
+        assert!(run(SearchIn::Ips).name_hits.is_empty());
+    }
+
+    #[test]
+    fn name_and_content_match_is_one_group() {
+        // "db" names the Secret and is in its key DB_PASSWORD (N3).
+        let r = search(&fixture(), &q("db", false));
+        let secrets: Vec<_> = r
+            .groups
+            .iter()
+            .filter(|g| g.resource.kind == Kind::Secret)
+            .collect();
+        assert_eq!(secrets.len(), 1);
+        assert_eq!(secrets[0].name_match, Some(0..2));
+        assert_eq!(secrets[0].hits.len(), 1);
+        // Names only: the group keeps its name match but no content hits.
+        let names = search(
+            &fixture(),
+            &SearchQuery {
+                text: "db".into(),
+                include_secret_values: false,
+                scope: SearchIn::Names,
+            },
+        );
+        assert_eq!(names.groups.len(), 1);
+        assert!(names.groups[0].hits.is_empty());
     }
 
     #[test]

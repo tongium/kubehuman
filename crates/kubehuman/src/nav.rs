@@ -192,9 +192,9 @@ impl KubeHuman {
                 .into_iter()
                 .map(|p| Item::Pod(p.key()))
                 .collect(),
-            Page::Search => crate::pages::ip_entries(&self.results.ip_hits)
+            Page::Search => crate::pages::object_rows(&self.results)
                 .into_iter()
-                .map(|g| Item::Ip(g[0].entry.clone()))
+                .map(|row| Item::Ip(row.entry))
                 .chain(
                     self.results
                         .groups

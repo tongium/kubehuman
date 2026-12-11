@@ -2,8 +2,8 @@
 //! overflows, and draggable.
 
 use gpui::{
-    Bounds, Context, DispatchPhase, Div, IntoElement, MouseButton, MouseDownEvent, Pixels, Point,
-    ScrollHandle, canvas, div, fill, point, prelude::*, px, size,
+    Bounds, Context, DispatchPhase, Div, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollHandle, canvas, div, fill, point, prelude::*, px, size,
 };
 
 use crate::app::KubeHuman;
@@ -60,6 +60,7 @@ impl KubeHuman {
             let c = if held(v) { t.muted } else { t.faint };
             gpui::Rgba { a: 0.6, ..c }
         });
+        let dragging = held(true) || held(false);
         let view = cx.entity().downgrade();
         let handle = handle.clone();
         let overlay = canvas(
@@ -94,6 +95,33 @@ impl KubeHuman {
                 }
             },
             move |_, thumbs, window, _| {
+                // While this area's thumb is held, follow the mouse anywhere in the
+                // window, even over a sheet that occludes the root view.
+                if dragging {
+                    let v = view.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        let _ = v.update(cx, |this, cx| {
+                            if ev.pressed_button == Some(MouseButton::Left) {
+                                this.drag_thumb(ev.position, cx);
+                            } else if this.end_thumb() {
+                                cx.notify();
+                            }
+                        });
+                    });
+                    let v = view.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let _ = v.update(cx, |this, cx| {
+                                if this.end_thumb() {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    });
+                }
                 for (vertical, rect, per_px, max) in thumbs.into_iter().flatten() {
                     window.paint_quad(
                         fill(rect, colours[vertical as usize]).corner_radii(px(WIDTH / 2.)),

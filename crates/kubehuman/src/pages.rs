@@ -331,7 +331,7 @@ impl KubeHuman {
         let summary = if query.is_empty() {
             String::new()
         } else {
-            let groups = results.groups.len() + ip_entries(&results.ip_hits).len();
+            let groups = results.groups.len() + object_rows(&results).len();
             format!(
                 "{} match{} in {} resource{}{}{}",
                 results.hit_count(),
@@ -352,9 +352,9 @@ impl KubeHuman {
             centered_note(
                 t,
                 "Find where a value is set and who uses it",
-                "Type in the search field (⌘F). It searches ConfigMaps, Secret keys, env vars \
-                 and the IPs of Pods, Services and Nodes. Try a hostname, a key like DB_PASSWORD, \
-                 or an IP like 10.42.3.17.",
+                "Type in the search field (⌘F). It searches resource names, ConfigMaps, \
+                 Secret keys, env vars and the IPs of Pods, Services and Nodes. Try a name, \
+                 a hostname, a key like DB_PASSWORD, or an IP like 10.42.3.17.",
             )
         } else if results.is_empty() && self.results_for.trim() == query {
             centered_note(
@@ -374,7 +374,7 @@ impl KubeHuman {
                 .flex_1()
                 .overflow_y_scroll()
                 .track_scroll(&self.results_scroll)
-                .children(self.render_ip_hits(t, &results.ip_hits, cx))
+                .children(self.render_object_rows(t, &results, cx))
                 .children(results.groups.iter().enumerate().map(|(gi, g)| {
                     let active = selected.as_ref() == Some(&g.resource);
                     let r = g.resource.clone();
@@ -396,12 +396,13 @@ impl KubeHuman {
                                 .gap(px(8.))
                                 .cursor_pointer()
                                 .child(ui::kind_badge(t, g.resource.kind))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(g.resource.name.clone()),
-                                )
+                                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(
+                                    ui::highlighted(
+                                        t,
+                                        g.resource.name.clone(),
+                                        g.name_match.clone().into_iter().collect(),
+                                    ),
+                                ))
                                 .child(
                                     div()
                                         .text_size(px(11.))
@@ -575,19 +576,19 @@ impl KubeHuman {
             )
     }
 
-    /// IP3: one group per object, listing its matched addresses.
-    fn render_ip_hits(
+    /// IP3, N3: one row per Pod, Service or Node, with its name and address matches.
+    fn render_object_rows(
         &self,
         t: &Theme,
-        hits: &[kh_core::IpHit],
+        results: &kh_core::SearchResults,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let open_key = self.browse_open.as_ref().map(|o| o.key.clone());
-        ip_entries(hits)
+        object_rows(results)
             .into_iter()
             .enumerate()
-            .map(|(gi, group)| {
-                let e = group[0].entry.clone();
+            .map(|(gi, row)| {
+                let e = row.entry.clone();
                 let active = open_key.as_deref() == Some(e.key().as_str())
                     && self
                         .browse_open
@@ -612,19 +613,20 @@ impl KubeHuman {
                             .items_center()
                             .gap(px(8.))
                             .child(ui::badge(e.kind.label(), t.success, t.hover))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(e.name.clone()),
-                            )
+                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(
+                                ui::highlighted(
+                                    t,
+                                    e.name.clone(),
+                                    row.name_match.clone().into_iter().collect(),
+                                ),
+                            ))
                             .children(
                                 e.namespace.clone().map(|ns| {
                                     div().text_size(px(11.)).text_color(t.faint).child(ns)
                                 }),
                             ),
                     )
-                    .children(group.iter().map(|h| {
+                    .children(row.ips.iter().map(|h| {
                         div()
                             .flex()
                             .items_center()
@@ -1305,7 +1307,40 @@ fn short_type(t: &str) -> &str {
 }
 
 /// IP hits grouped by object, in order. Hits of one object are next to each other.
-pub(crate) fn ip_entries(hits: &[kh_core::IpHit]) -> Vec<&[kh_core::IpHit]> {
-    hits.chunk_by(|a, b| std::sync::Arc::ptr_eq(&a.entry, &b.entry))
-        .collect()
+/// A Pod, Service or Node in the search results, matched by IP (IP3), name (N3) or both.
+pub(crate) struct ObjectRow<'a> {
+    pub entry: std::sync::Arc<kh_core::IpEntry>,
+    pub name_match: Option<std::ops::Range<usize>>,
+    pub ips: &'a [kh_core::IpHit],
+}
+
+/// IP matches grouped per object, then name-only matches; an object shows once (N3).
+pub(crate) fn object_rows(r: &kh_core::SearchResults) -> Vec<ObjectRow<'_>> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let mut rows: Vec<ObjectRow> = r
+        .ip_hits
+        .chunk_by(|a, b| Arc::ptr_eq(&a.entry, &b.entry))
+        .map(|ips| ObjectRow {
+            entry: ips[0].entry.clone(),
+            name_match: None,
+            ips,
+        })
+        .collect();
+    let at: HashMap<*const kh_core::IpEntry, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (Arc::as_ptr(&row.entry), i))
+        .collect();
+    for n in &r.name_hits {
+        match at.get(&Arc::as_ptr(&n.entry)) {
+            Some(&i) => rows[i].name_match = Some(n.matched.clone()),
+            None => rows.push(ObjectRow {
+                entry: n.entry.clone(),
+                name_match: Some(n.matched.clone()),
+                ips: &[],
+            }),
+        }
+    }
+    rows
 }

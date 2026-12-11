@@ -601,6 +601,26 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     })?;
     wait(800).await;
     shot("3e-ip-service", cx)?;
+
+    // Find by name (N1–N3): part of a name finds workloads and their Pods.
+    handle.update(cx, |v, _, cx| {
+        v.search_input
+            .update(cx, |i, cx| i.set_text("payments-api", cx));
+        v.set_search_in(kh_core::SearchIn::Names, cx);
+    })?;
+    wait(800).await;
+    handle.update(cx, |v, _, _| {
+        anyhow::ensure!(
+            v.results
+                .groups
+                .iter()
+                .all(|g| g.name_match.is_some() && g.hits.is_empty())
+                && !v.results.groups.is_empty(),
+            "Names should list name matches only"
+        );
+        anyhow::Ok(())
+    })??;
+    shot("3f-name-search", cx)?;
     handle.update(cx, |v, _, cx| {
         v.set_search_in(kh_core::SearchIn::All, cx);
         v.search_input

@@ -20,6 +20,7 @@ Read-only Kubernetes for macOS. Answer everyday cluster questions in seconds, wi
 |---|---|---|
 | What's in this Secret? | Secrets | Values decoded and masked. Reveal one, or copy without revealing. |
 | Where is this key or value set? | ⌘F | Matches in ConfigMaps, Secrets and env vars, and the workloads that use them. |
+| Where is this resource? | ⌘F | Part of a name: matching workloads, ConfigMaps, Secrets, Pods, Services and Nodes, with their namespace. |
 | Whose IP is this? | ⌘F | Paste an IP, or part of one: the Pod, Service or Node it belongs to. |
 | What's using the most? | Nodes, Top pods | Nodes: CPU and memory against allocatable. Top pods: against requests and limits, OOM risks flagged. |
 | Is a disk filling up? | Volumes | PVCs fullest first, inodes included, and the pods that mount each one. |

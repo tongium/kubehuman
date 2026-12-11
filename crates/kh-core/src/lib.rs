@@ -19,6 +19,8 @@ pub use model::{
     BulkRef, ConfigMapObj, ConfigValue, EnvSource, EnvVar, Kind, ResourceRef, SecretObj, Workload,
 };
 pub use scope::NamespaceScope;
-pub use search::{Hit, HitValue, SearchGroup, SearchIn, SearchQuery, SearchResults, search};
+pub use search::{
+    Hit, HitValue, NameHit, SearchGroup, SearchIn, SearchQuery, SearchResults, search,
+};
 pub use snapshot::{Namespaces, Snapshot, UsageIndex};
 pub use value::SecretValue;

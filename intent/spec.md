@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review.
 - search config;
 - filter by namespace.
 
-Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md).
+Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find by name](./name-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md).
 
 ## Requirements
 
@@ -31,7 +31,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod lo
   - Secret keys;
   - workload `env`/`envFrom`.
   - It starts from the search field in the top bar, which grows with the window. Typing opens the results, and Esc clears the field and returns to the previous page.
-  - Filter chips limit it to All (default), ConfigMaps, Secrets or Env vars.
+  - Filter chips limit it to All (default), ConfigMaps, Secrets or Env vars. IPs and Names: see [find by IP](./ip-search/spec.md) and [find by name](./name-search/spec.md).
 - **R10.** Searching secret **values** is off by default. An explicit toggle turns it on, and matches stay masked.
 - **R11.** Results are grouped by resource, with a snippet of the match. Each ConfigMap or Secret result lists the workloads that use it.
 - **R12.** Opening a result jumps to the matched key. Results stream in as they load.
@@ -87,7 +87,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [pod lo
   - `Formula/kubehuman.rb`: a Homebrew formula that builds from source with `cargo install --locked` and installs the binary and the app. The repo is its own tap. Building from source avoids notarization, which a prebuilt app or cask would need.
 - **Persistence:** only a settings file (`~/Library/Application Support/kubehuman/settings.json`), holding the namespace filter per context, the auto-clear toggle, the auto-refresh interval, column widths and the close behavior. It never holds values. `tracing` logs never include values.
 - **Errors (R4):** exec-plugin failures show only the command name, exit status and stderr, never stdout (it carries the token).
-- **UI:** top bar (double-click on an empty part zooms the window, and again restores it; context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, search field, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. Panes that overflow show a slim scrollbar (5px, inset from the edge) that can be dragged. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch. Closing the window quits the app, or, with **Keep in Dock** set in Settings, leaves it running; clicking the Dock icon then opens a fresh window.
+- **UI:** top bar (drag an empty part to move the window, and double-click it to zoom, and again to restore; drags in the search field select text; context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, search field, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. Panes and the Settings sheet show, when they overflow, a slim scrollbar (5px, inset from the edge) that can be dragged. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch. Closing the window quits the app, or, with **Keep in Dock** set in Settings, leaves it running; clicking the Dock icon then opens a fresh window.
 - **Settings (⌘, or the toolbar icon):** a sheet for options that rarely change: auto-refresh interval, clipboard auto-clear, reset column widths, what closing the window does (Quit, the default, or Keep in Dock), and Reset. Esc or a click outside closes it. Frequent controls (context, namespaces, search filters, Secret values) stay in place. Light and dark follow the system. Keys and menus: see [keyboard](./keyboard/spec.md).
   - **Clear cache:** drops every context's in-memory data and cached cluster clients, re-reads the kubeconfig and reloads the current context.
   - **Reset settings:** deletes the settings file (back to defaults), then clears the cache. A second click confirms.

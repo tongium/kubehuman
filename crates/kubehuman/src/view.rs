@@ -68,24 +68,14 @@ impl Render for KubeHuman {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, _, _| {
                     if let Some(s) = this.selection.as_mut() {
                         s.dragging = false;
                     }
                     this.end_resize();
-                    if this.end_thumb() {
-                        cx.notify();
-                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
-                if this.thumb_drag.is_some() {
-                    if ev.pressed_button == Some(MouseButton::Left) {
-                        this.drag_thumb(ev.position, cx);
-                    } else if this.end_thumb() {
-                        cx.notify();
-                    }
-                }
                 if this.resizing.is_some() {
                     if ev.pressed_button == Some(MouseButton::Left) {
                         this.drag_resize(ev.position, cx);
@@ -244,13 +234,28 @@ impl KubeHuman {
             .border_b_1()
             .border_color(t.border)
             .window_control_area(WindowControlArea::Drag)
-            // Double-click on empty bar zooms the window, and again restores it.
-            // Controls occlude, so a double-click on them doesn't reach here.
-            .on_mouse_down(MouseButton::Left, |ev, w, _| {
-                if ev.click_count == 2 {
-                    w.zoom_window();
+            // Dragging an empty part of the bar moves the window; double-click zooms it,
+            // and again restores it. Controls occlude, so presses on them don't reach here.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, w, _| {
+                    this.moving_window = ev.click_count == 1;
+                    if ev.click_count == 2 {
+                        w.zoom_window();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.moving_window = false),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, w, _| {
+                if std::mem::take(&mut this.moving_window)
+                    && ev.pressed_button == Some(MouseButton::Left)
+                {
+                    w.start_window_move();
                 }
-            })
+            }))
             .child(
                 pill(
                     t,
@@ -990,72 +995,67 @@ impl KubeHuman {
         .when(confirm, |d| d.text_color(t.danger).border_color(t.danger))
         .on_click(cx.listener(|this, _, w, cx| this.reset_settings(w, cx)));
         let section = |name: &'static str| div().pt(px(14.)).child(ui::label(t, name));
+        let content = div()
+            .id("settings-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .track_scroll(&self.settings_scroll)
+            .px(px(18.))
+            .pb(px(6.))
+            .child(section("DATA"))
+            .child(row("Auto-refresh", "Re-fetch the snapshot in the background.").child(segmented))
+            .child(ui::divider(t))
+            .child(section("CLIPBOARD"))
+            .child(
+                row(
+                    "Clear copied secrets after 30s",
+                    "Only if nothing else was copied since.",
+                )
+                .child(
+                    div()
+                        .id("clear-clipboard")
+                        .cursor_pointer()
+                        .child(ui::checkbox(t, clear))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_clear_clipboard(cx))),
+                ),
+            )
+            .child(ui::divider(t))
+            .child(section("LAYOUT"))
+            .child(row("Column widths", "Drag column edges to resize.").child(reset))
+            .child(ui::divider(t))
+            .child(section("WINDOW"))
+            .child(
+                row(
+                    "When the window closes",
+                    "Keep in Dock: click the Dock icon to reopen.",
+                )
+                .child(on_close),
+            )
+            .child(ui::divider(t))
+            .child(section("RESET"))
+            .child(
+                row(
+                    "Cached data",
+                    "Drop loaded data and cluster connections, then reload.",
+                )
+                .child(clear_cache),
+            )
+            .child(
+                row(
+                    "All settings",
+                    "Restore defaults and delete the settings file.",
+                )
+                .child(reset_settings),
+            );
         let body = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h(px(0.))
-            .child(
-                div()
-                    .id("settings-body")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .px(px(18.))
-                    .pb(px(6.))
-                    .child(section("DATA"))
-                    .child(
-                        row("Auto-refresh", "Re-fetch the snapshot in the background.")
-                            .child(segmented),
-                    )
-                    .child(ui::divider(t))
-                    .child(section("CLIPBOARD"))
-                    .child(
-                        row(
-                            "Clear copied secrets after 30s",
-                            "Only if nothing else was copied since.",
-                        )
-                        .child(
-                            div()
-                                .id("clear-clipboard")
-                                .cursor_pointer()
-                                .child(ui::checkbox(t, clear))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.toggle_clear_clipboard(cx)),
-                                ),
-                        ),
-                    )
-                    .child(ui::divider(t))
-                    .child(section("LAYOUT"))
-                    .child(row("Column widths", "Drag column edges to resize.").child(reset))
-                    .child(ui::divider(t))
-                    .child(section("WINDOW"))
-                    .child(
-                        row(
-                            "When the window closes",
-                            "Keep in Dock: click the Dock icon to reopen.",
-                        )
-                        .child(on_close),
-                    )
-                    .child(ui::divider(t))
-                    .child(section("RESET"))
-                    .child(
-                        row(
-                            "Cached data",
-                            "Drop loaded data and cluster connections, then reload.",
-                        )
-                        .child(clear_cache),
-                    )
-                    .child(
-                        row(
-                            "All settings",
-                            "Restore defaults and delete the settings file.",
-                        )
-                        .child(reset_settings),
-                    ),
-            )
+            .child(self.scrollbars(t, "sb-settings", &self.settings_scroll, content, cx))
             .child(
                 div()
                     .flex_none()
@@ -1111,12 +1111,16 @@ impl KubeHuman {
             SheetSize::Width(w) => (Some(w), None),
             SheetSize::Full(h) => (None, Some(h)),
         };
+        // A column with a margin, so a sheet taller than the window shrinks to fit
+        // and its body scrolls.
         div()
             .absolute()
             .inset_0()
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
+            .py(px(MARGIN))
             .child(
                 div()
                     .id("sheet-backdrop")
@@ -1134,7 +1138,7 @@ impl KubeHuman {
                     .id(id)
                     .occlude()
                     .map(|d| match width {
-                        Some(w) => d.w(px(w)).max_h(px(620.)),
+                        Some(w) => d.w(px(w)).max_h(px(620.)).min_h(px(0.)),
                         None => d
                             .absolute()
                             .top(px(MARGIN))

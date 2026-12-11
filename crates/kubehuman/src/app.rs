@@ -204,6 +204,9 @@ pub struct KubeHuman {
     pub(crate) detail_scroll: ScrollHandle,
     pub(crate) nav_scroll: ScrollHandle,
     pub(crate) thumb_drag: Option<crate::scrollbar::ThumbDrag>,
+    /// A press on the empty top bar: the next drag moves the window.
+    pub(crate) moving_window: bool,
+    pub(crate) settings_scroll: ScrollHandle,
     pub(crate) selection: Option<TextSelection>,
     /// Keyboard K1: the pane when the root view has focus (sidebar or detail).
     pub(crate) pane: crate::nav::Pane,
@@ -232,7 +235,7 @@ pub struct KubeHuman {
 impl KubeHuman {
     pub fn new(backend: Rc<Backend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let list_filter = cx.new(|cx| TextInput::new("Filter secrets", cx));
-        let search_input = cx.new(|cx| TextInput::new("Search config or IP", cx));
+        let search_input = cx.new(|cx| TextInput::new("Search names, config or IP", cx));
         let picker_input = cx.new(|cx| TextInput::new("Filter", cx));
         let log_filter = cx.new(|cx| TextInput::new("Filter lines", cx));
 
@@ -322,6 +325,8 @@ impl KubeHuman {
             detail_scroll: ScrollHandle::new(),
             nav_scroll: ScrollHandle::new(),
             thumb_drag: None,
+            moving_window: false,
+            settings_scroll: ScrollHandle::new(),
             selection: None,
             pane: crate::nav::Pane::List,
             type_cursor: None,
@@ -686,6 +691,10 @@ impl KubeHuman {
         self.picker_index = 0;
         if p == Popover::ClusterInfo {
             self.load_server_version(cx);
+        }
+        if p == Popover::Settings {
+            self.settings_scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         }
         if p.is_sheet() {
             // Esc reaches the Dismiss binding, not a focused text field.
