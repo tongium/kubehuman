@@ -9,7 +9,9 @@ Start with [AGENTS.md](./AGENTS.md) (workflow and hard rules), [intent](intent/i
 | Check | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
 | App bundle | `scripts/bundle-macos.sh target/release/kubehuman <out-dir>` |
 
-Requirements: see [Install from source](./README.md#from-source).
+Requirements: macOS 12+, the Xcode command-line tools and Rust 1.95+ ([rustup.rs](https://rustup.rs)).
+
+Install from source: `cargo build --release -p kubehuman`, then `scripts/bundle-macos.sh target/release/kubehuman ~/Applications` (the app) or `cargo install --path crates/kubehuman --locked` (the command).
 
 ## Crates
 | Crate | Role |

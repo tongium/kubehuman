@@ -26,7 +26,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - **K5.** Keyboard Shortcuts opens a sheet listing every shortcut, grouped as in the menus plus the pane keys above. Esc or a click outside closes it.
 
 ## Design
-- **Shortcuts:** one table in `kubehuman::keys` feeds the key bindings, the Go menu and the sheet. The README points to ⌘/ instead of listing shortcuts.
+- **Shortcuts:** one table in `kubehuman::keys` feeds the key bindings, the Go menu and the sheet. The README doesn't list shortcuts; ⌘/ shows them in the app.
 - **Focus:** the list pane is the list's filter field (or the search field); sidebar and detail are the root view with a `Pane` value. Arrows in fields reach the app through the field's existing Up, Down, Confirm and Cancel events, so text editing keys are untouched.
 - **Search field position:** the top bar puts it on the right, before Settings and Refresh. It's 480px wide and shrinks with the window.
 
