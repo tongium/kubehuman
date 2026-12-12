@@ -35,7 +35,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   - **Summary:** a readable view per kind (table below).
   - **Long text in the detail pane:** names, field labels and key names wrap. Fixed-height text (header status, Usage pod rows) shows the full text on hover.
   - **YAML:** the full object, read-only, syntax-coloured and selectable (R17). `metadata.managedFields` is dropped.
-  - Pods add **Logs** ([L1](../logs/spec.md)); Nodes and Pods add **Usage** ([U4](../usage/spec.md)).
+  - Pods add **Logs** ([L1](../logs/spec.md)); Nodes and Pods add **Usage** ([U4](../usage/spec.md)); Pods and Services add **Commands** (B6b).
 
   | Kind | Summary |
   |---|---|
@@ -48,6 +48,17 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   | Custom | API version, conditions if any |
 
   All kinds also show namespace, age, owner and labels.
+- **B6b.** **Commands** lists kubectl commands to run in a terminal, each selectable with a copy button and shell-coloured (command, flags, values, ports). The app never runs them (read-only). Each has `--context <ctx>` and `-n <ns>`, shell-quoted when needed.
+
+  | Section | Shown for | One per | Command |
+  |---|---|---|---|
+  | Exec | Pod | app container (not init) | `exec -it <pod> -c <container> -- sh` |
+  | Port forward | Pod | TCP `containerPort` | `port-forward pod/<pod> <local>:<port>` |
+  | Port forward | Service | TCP `spec.ports[].port` | `port-forward svc/<svc> <local>:<port>` |
+
+  - **Local port:** the same number, except ports below 1024 (root-only) move to 8000 + port (80 → 8080, 443 → 8443). No two commands share a local port: a clash steps to the next free one, and ports from 1024 keep theirs. A moved port's caption says so (`→ localhost:8080`).
+  - A divider separates the sections.
+  - Each port is listed once. port-forward is TCP only, so UDP and SCTP ports are left out. An empty section says so.
 - **B10.** A Job's duration runs from `status.startTime` to `completionTime`, or, for a failed Job, to its Failed condition's `lastTransitionTime`. A Job still running shows the time so far, marked "running". Job rows under a CronJob show it too, worded so it can't be mistaken for the age beside it: `took 2m 10s · 3h`, or `running 1m 5s · 3h`.
 
 - **B11.** A Service's Summary has a **Selects** section: links to the Pods it selects (B3), with their status, and to the Deployments and StatefulSets that own them. A link opens that object in the detail pane and is part of the link history ([R19](../spec.md)). The object's kind loads if it isn't cached (B7).

@@ -1,6 +1,7 @@
 //! UI-free models, namespace scope and config search for kubehuman.
 
 pub mod browse;
+pub mod commands;
 pub mod cron;
 pub mod ips;
 pub mod logs;

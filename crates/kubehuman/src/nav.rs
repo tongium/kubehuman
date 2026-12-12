@@ -163,6 +163,9 @@ impl KubeHuman {
         if matches!(obj.kind.as_str(), "Node" | "Pod") {
             tabs.push(DetailTab::Usage);
         }
+        if crate::browse::has_commands_tab(&obj.kind) {
+            tabs.push(DetailTab::Commands);
+        }
         let i = tabs.iter().position(|t| *t == self.detail_tab).unwrap_or(0) as isize;
         let next = (i + step).clamp(0, tabs.len() as isize - 1) as usize;
         if tabs[next] != self.detail_tab {

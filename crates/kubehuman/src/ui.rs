@@ -134,6 +134,34 @@ pub fn yaml_highlights(
         .collect()
 }
 
+/// Colours for a shell command (browse B6b), same palette as YAML.
+pub fn shell_highlights(
+    t: &Theme,
+    tokens: &[(Range<usize>, kh_core::commands::ShellToken)],
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    use kh_core::commands::ShellToken as S;
+    tokens
+        .iter()
+        .map(|(r, k)| {
+            let (c, weight) = match k {
+                S::Command => (t.syn_literal, Some(FontWeight::SEMIBOLD)),
+                S::Flag => (t.syn_key, None),
+                S::Value => (t.syn_string, None),
+                S::Port => (t.syn_number, Some(FontWeight::SEMIBOLD)),
+                S::Punct => (t.faint, None),
+            };
+            (
+                r.clone(),
+                HighlightStyle {
+                    color: Some(c.into()),
+                    font_weight: weight,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+}
+
 /// Lays a selection over sorted, non-overlapping base highlights, splitting
 /// ranges so the result stays sorted and non-overlapping.
 pub fn merge_highlights(
@@ -246,6 +274,8 @@ pub enum Icon {
     Download,
     Back,
     Forward,
+    Expand,
+    Collapse,
     Warn,
     Follow,
     Order,
@@ -278,6 +308,8 @@ impl Icon {
             Icon::Download => "icons/download.svg",
             Icon::Back => "icons/chevron-left.svg",
             Icon::Forward => "icons/chevron-right.svg",
+            Icon::Expand => "icons/chevron-down.svg",
+            Icon::Collapse => "icons/chevron-up.svg",
             Icon::Warn => "icons/triangle-alert.svg",
             Icon::Follow => "icons/arrow-down-to-line.svg",
             Icon::Order => "icons/arrow-up-down.svg",

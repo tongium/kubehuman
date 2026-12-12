@@ -1297,6 +1297,7 @@ fn chips(t: &Theme, id: &'static str, refs: &[ResourceRef], cx: &mut Context<Kub
     div()
         .flex()
         .flex_wrap()
+        .items_center()
         .gap(px(6.))
         .children(refs.iter().enumerate().map(|(i, r)| {
             let target = r.clone();
@@ -1333,29 +1334,33 @@ fn more_button(
     key: String,
     cx: &mut Context<KubeHuman>,
 ) -> gpui::Stateful<Div> {
-    let tip = if open {
-        "Show less".to_string()
+    // A text link, not a chip, so it reads as an action: "9 more ⌄" / "Show less ⌃".
+    let (text, icon) = if open {
+        ("Show less".to_string(), ui::Icon::Collapse)
     } else {
-        format!("Show all {total}")
+        (format!("{} more", total - USED_BY_SHOWN), ui::Icon::Expand)
     };
     div()
         .id(id)
         .flex()
+        .flex_none()
         .items_center()
+        .gap(px(3.))
+        .h(px(20.))
         .px(px(6.))
         .rounded(px(4.))
-        .border_1()
-        .border_color(t.border_strong)
         .text_size(px(11.))
-        .text_color(t.muted)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(t.accent)
         .cursor_pointer()
-        .hover(|s| s.bg(t.hover).text_color(t.text))
-        .tooltip(ui::tip_text(tip))
-        .child(if open {
-            "‹".to_string()
-        } else {
-            format!("… +{}", total - USED_BY_SHOWN)
-        })
+        .hover(|s| s.bg(t.accent_soft))
+        .child(text)
+        .child(
+            gpui::svg()
+                .path(icon.path())
+                .size(px(12.))
+                .text_color(t.accent),
+        )
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             if !this.used_by_open.remove(&key) {

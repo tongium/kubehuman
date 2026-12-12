@@ -87,11 +87,18 @@ pub enum DetailTab {
     Logs,
     /// Nodes and Pods (usage spec U4–U7).
     Usage,
+    /// Pods and Services: copyable kubectl commands (B6b).
+    Commands,
 }
 
 /// Nodes and Pods get a Usage tab (usage U4–U7).
 fn has_usage_tab(kind: &str) -> bool {
     matches!(kind, "Node" | "Pod")
+}
+
+/// Pods and Services get a Commands tab (B6b).
+pub(crate) fn has_commands_tab(kind: &str) -> bool {
+    matches!(kind, "Pod" | "Service")
 }
 
 /// The object shown in the browse detail pane.
@@ -531,8 +538,146 @@ impl KubeHuman {
         {
             self.detail_tab = DetailTab::Summary;
         }
+        if self.detail_tab == DetailTab::Commands
+            && !self
+                .browse_open
+                .as_ref()
+                .is_some_and(|o| has_commands_tab(&o.res.kind))
+        {
+            self.detail_tab = DetailTab::Summary;
+        }
         self.sync_node_pods(cx);
         self.sync_logs(cx);
+    }
+
+    /// B6b: copyable kubectl commands for a Pod (exec, port-forward) or a Service
+    /// (port-forward). Shown, never run.
+    fn render_commands(&self, t: &Theme, obj: &RawObject, cx: &mut Context<Self>) -> AnyElement {
+        use kh_core::commands;
+        let ctx = self.context.as_deref();
+        let ns = obj.namespace.as_deref();
+        let is_pod = obj.kind == "Pod";
+        // (section, caption, command)
+        let mut rows: Vec<(&'static str, String, String)> = Vec::new();
+        if is_pod {
+            for c in crate::logs::containers(obj).into_iter().filter(|c| !c.init) {
+                let cmd = commands::exec(ctx, ns, &obj.name, &c.name);
+                rows.push(("EXEC", c.name, cmd));
+            }
+        }
+        let (target, ports) = if is_pod {
+            ("pod", commands::pod_ports(&obj.body))
+        } else {
+            ("svc", commands::service_ports(&obj.body))
+        };
+        let locals = commands::local_ports(&ports.iter().map(|p| p.port).collect::<Vec<_>>());
+        for (p, local) in ports.into_iter().zip(locals) {
+            let mut caption = [Some(p.port.to_string()), p.name, p.container]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if local != p.port {
+                caption.push_str(&format!(" → localhost:{local}"));
+            }
+            let cmd = commands::port_forward(ctx, ns, target, &obj.name, local, p.port);
+            rows.push(("PORT FORWARD", caption, cmd));
+        }
+        let sections: &[&str] = if is_pod {
+            &["EXEC", "PORT FORWARD"]
+        } else {
+            &["PORT FORWARD"]
+        };
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(20.))
+            .py(px(14.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child("Run these in a terminal. kubehuman only shows them."),
+            );
+        for (n, section) in sections.iter().enumerate() {
+            if n > 0 {
+                out = out.child(ui::divider(t).my(px(6.)));
+            }
+            out = out.child(ui::label(t, *section).mt(px(6.)));
+            let mut any = false;
+            for (i, (sec, caption, cmd)) in rows.iter().enumerate() {
+                if sec != section {
+                    continue;
+                }
+                any = true;
+                out = out.child(self.command_row(t, i, caption.clone(), cmd.clone(), obj, cx));
+            }
+            if !any {
+                let empty = if *section == "EXEC" {
+                    "No containers"
+                } else {
+                    "No TCP ports declared"
+                };
+                out = out.child(div().text_size(px(12.)).text_color(t.faint).child(empty));
+            }
+        }
+        out.into_any_element()
+    }
+
+    /// One command: a caption, then the command (selectable) with a copy button.
+    fn command_row(
+        &self,
+        t: &Theme,
+        i: usize,
+        caption: String,
+        cmd: String,
+        obj: &RawObject,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let copy = cmd.clone();
+        let colours = ui::shell_highlights(t, &kh_core::commands::shell_tokens(&cmd));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(div().text_size(px(12.)).text_color(t.muted).child(caption))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(10.))
+                    .pr(px(2.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.raised)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .font_family(crate::theme::MONO)
+                            .text_size(px(12.))
+                            .child(self.selectable_styled(
+                                t,
+                                ("cmd-text", i),
+                                format!("cmd/{}/{}/{i}", obj.kind, obj.key()),
+                                "command",
+                                cmd,
+                                false,
+                                &colours,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        ui::icon_button(t, ("cmd-copy", i), ui::Icon::Copy, "Copy command")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_text("command".into(), copy.clone(), cx)
+                            })),
+                    ),
+            )
     }
 
     pub(crate) fn opened(&self) -> Option<(ResType, Arc<RawObject>)> {
@@ -1102,6 +1247,7 @@ impl KubeHuman {
         let tab = self.detail_tab;
         let is_pod = obj.kind == "Pod";
         let has_usage = has_usage_tab(&obj.kind);
+        let has_commands = has_commands_tab(&obj.kind);
         let api_version = obj
             .body
             .get("apiVersion")
@@ -1214,6 +1360,14 @@ impl KubeHuman {
                                 }),
                             ),
                         )
+                    })
+                    .when(has_commands, |d| {
+                        d.child(
+                            tab_button(t, "tab-commands", "Commands", tab == DetailTab::Commands)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_detail_tab(DetailTab::Commands, cx)
+                                })),
+                        )
                     }),
             );
 
@@ -1233,7 +1387,8 @@ impl KubeHuman {
         let body: AnyElement = match tab {
             DetailTab::Usage if obj.kind == "Node" => self.render_node_usage(t, obj, cx),
             DetailTab::Usage if is_pod => self.render_pod_usage(t, obj),
-            DetailTab::Summary | DetailTab::Logs | DetailTab::Usage => {
+            DetailTab::Commands if has_commands => self.render_commands(t, obj, cx),
+            DetailTab::Summary | DetailTab::Logs | DetailTab::Usage | DetailTab::Commands => {
                 self.render_summary(t, obj, &key, now, cx)
             }
             DetailTab::Yaml => {
