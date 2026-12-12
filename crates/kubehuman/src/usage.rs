@@ -290,9 +290,7 @@ impl KubeHuman {
             .items_center()
             .gap(px(8.))
             .pb(px(6.))
-            .child(ui::label(t, "TOTALS"))
-            .child(div().flex_1())
-            .child(sort_chips(self.usage_sort, t, cx));
+            .child(ui::label(t, "TOTALS"));
         let totals_block = div()
             .flex()
             .gap(px(28.))
@@ -346,7 +344,7 @@ impl KubeHuman {
             div()
                 .flex()
                 .flex_col()
-                .child(usage_header(t, 6.))
+                .child(usage_header(t, 6., self.usage_sort, cx))
                 .children(
                     pods.iter()
                         .enumerate()
@@ -499,38 +497,46 @@ impl KubeHuman {
         cx.notify();
     }
 
-    pub(crate) fn render_node_sort(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let chip = |id: &'static str, label: &'static str, on: bool| chip(t, id, label, on);
+    /// U3: the Nodes list header; clicking a column title sorts by it.
+    pub(crate) fn render_node_header(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let has_metrics = self.metrics_problem(&ResType::node_metrics()).is_none();
+        let title =
+            |id: &'static str, label: &'static str, by: Option<SortBy>, tip: &'static str| {
+                ui::sort_title(t, id, label, self.node_sort == by, tip)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_node_sort(by, cx)))
+            };
         div()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .pb(px(8.))
-            .child(ui::label(t, "SORT"))
+            .gap(px(8.))
+            .pl(px(22.))
+            .pr(px(14.))
+            .py(px(4.))
             .child(
-                chip("node-sort-name", "Name", self.node_sort.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.set_node_sort(None, cx))),
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(title("node-sort-name", "NAME", None, "Sort by name"))
+                    .when(!has_metrics, |d| {
+                        d.child(ui::warn_line(t, 11., "no metrics").items_center())
+                    }),
             )
-            .child(
-                chip("node-sort-cpu", "CPU", self.node_sort == Some(SortBy::Cpu)).on_click(
-                    cx.listener(|this, _, _, cx| this.set_node_sort(Some(SortBy::Cpu), cx)),
-                ),
-            )
-            .child(
-                chip(
+            .when(has_metrics, |d| {
+                d.child(div().w(px(58.)).flex().child(title(
+                    "node-sort-cpu",
+                    "CPU",
+                    Some(SortBy::Cpu),
+                    "Sort by CPU used, highest first",
+                )))
+                .child(div().w(px(58.)).flex().child(title(
                     "node-sort-mem",
-                    "Memory",
-                    self.node_sort == Some(SortBy::Memory),
-                )
-                .on_click(
-                    cx.listener(|this, _, _, cx| this.set_node_sort(Some(SortBy::Memory), cx)),
-                ),
-            )
-            .children(
-                self.metrics_problem(&ResType::node_metrics())
-                    .map(|_| ui::warn_line(t, 11., "no metrics").items_center()),
-            )
+                    "MEMORY",
+                    Some(SortBy::Memory),
+                    "Sort by memory used, highest first",
+                )))
+            })
             .into_any_element()
     }
 
@@ -617,17 +623,9 @@ impl KubeHuman {
                         t,
                         self.list_filter.clone().into_any_element(),
                         30.,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(ui::label(t, "SORT"))
-                            .child(sort_chips(self.usage_sort, t, cx)),
-                    ),
+                    )),
             )
-            .child(usage_header(t, 14.))
+            .child(usage_header(t, 14., self.usage_sort, cx))
             .children(problem.map(|m| {
                 ui::warn_line(t, 12., m)
                     .px(px(12.))
@@ -765,15 +763,19 @@ impl KubeHuman {
 }
 
 /// Column titles for pod usage rows: what each number means.
-fn usage_header(t: &Theme, pad: f32) -> Div {
-    let col = |title: &'static str| {
+/// U4/U6: pod table titles; clicking CPU or MEMORY sorts by it, highest first.
+fn usage_header(t: &Theme, pad: f32, current: SortBy, cx: &mut Context<KubeHuman>) -> Div {
+    let col = |title: &'static str, by: SortBy, tip: &'static str| {
         div()
             .flex()
             .flex_col()
             .flex_none()
             .items_end()
             .w(px(92.))
-            .child(ui::label(t, title))
+            .child(
+                ui::sort_title(t, title, title, current == by, tip)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_usage_sort(by, cx))),
+            )
             .child(
                 div()
                     .text_size(px(10.))
@@ -791,8 +793,12 @@ fn usage_header(t: &Theme, pad: f32) -> Div {
         .border_b_1()
         .border_color(t.border)
         .child(div().flex_1().child(ui::label(t, "POD")))
-        .child(col("CPU"))
-        .child(col("MEMORY"))
+        .child(col("CPU", SortBy::Cpu, "Sort by CPU used, highest first"))
+        .child(col(
+            "MEMORY",
+            SortBy::Memory,
+            "Sort by memory used, highest first",
+        ))
 }
 
 /// A used amount over `req · lim`, coloured when over its request or near its limit.
@@ -871,20 +877,6 @@ pub(crate) fn chip(
         .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
         .child(label)
-}
-
-fn sort_chips(current: SortBy, t: &Theme, cx: &mut Context<KubeHuman>) -> Div {
-    div()
-        .flex()
-        .gap(px(6.))
-        .child(
-            chip(t, "usage-sort-cpu", "CPU", current == SortBy::Cpu)
-                .on_click(cx.listener(|this, _, _, cx| this.set_usage_sort(SortBy::Cpu, cx))),
-        )
-        .child(
-            chip(t, "usage-sort-mem", "Memory", current == SortBy::Memory)
-                .on_click(cx.listener(|this, _, _, cx| this.set_usage_sort(SortBy::Memory, cx))),
-        )
 }
 
 /// A line under the usage bars; warnings get the alert icon.

@@ -180,6 +180,8 @@ pub struct KubeHuman {
     pub(crate) list_seq: u64,
     pub(crate) browse_open: Option<BrowseOpen>,
     pub(crate) expanded: HashSet<String>,
+    /// R11a: Used by lists shown in full, keyed by where they're shown and whose.
+    pub(crate) used_by_open: HashSet<String>,
     pub(crate) custom_type: Option<ResType>,
     pub(crate) detail_tab: DetailTab,
     pub(crate) yaml_cache: RefCell<Option<crate::browse::YamlCache>>,
@@ -314,6 +316,7 @@ impl KubeHuman {
             list_seq: 0,
             browse_open: None,
             expanded: HashSet::new(),
+            used_by_open: HashSet::new(),
             custom_type: None,
             detail_tab: DetailTab::Summary,
             yaml_cache: RefCell::new(None),

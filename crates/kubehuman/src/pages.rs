@@ -445,7 +445,9 @@ impl KubeHuman {
                                 }))
                         }))
                         .when(!g.used_by.is_empty(), |d| {
-                            d.child(used_by_row(t, ("used", gi), &g.used_by, cx))
+                            let key = format!("search:{}", g.resource);
+                            let open = self.used_by_open.contains(&key);
+                            d.child(used_by_row(t, ("used", gi), &g.used_by, open, key, cx))
                         })
                 }));
             self.scrollbars(t, "sb-results", &self.results_scroll, list, cx)
@@ -978,7 +980,25 @@ impl KubeHuman {
                                 .child("No workload in this namespace references it.")
                                 .into_any_element()
                         } else {
-                            chips(t, "used-by", &used_by, cx).into_any_element()
+                            let key = format!("detail:{r}");
+                            let open = self.used_by_open.contains(&key);
+                            let shown = if open {
+                                &used_by[..]
+                            } else {
+                                &used_by[..used_by.len().min(USED_BY_SHOWN)]
+                            };
+                            chips(t, "used-by", shown, cx)
+                                .when(used_by.len() > USED_BY_SHOWN, |d| {
+                                    d.child(more_button(
+                                        t,
+                                        ("used-by-more", 0),
+                                        used_by.len(),
+                                        open,
+                                        key,
+                                        cx,
+                                    ))
+                                })
+                                .into_any_element()
                         }),
                 )
             })
@@ -1301,12 +1321,63 @@ fn chips(t: &Theme, id: &'static str, refs: &[ResourceRef], cx: &mut Context<Kub
         }))
 }
 
+/// R11a: Used by lists show this many until expanded.
+const USED_BY_SHOWN: usize = 2;
+
+/// R11a: `…` expands a Used by list; once open, it collapses it again.
+fn more_button(
+    t: &Theme,
+    id: (&'static str, usize),
+    total: usize,
+    open: bool,
+    key: String,
+    cx: &mut Context<KubeHuman>,
+) -> gpui::Stateful<Div> {
+    let tip = if open {
+        "Show less".to_string()
+    } else {
+        format!("Show all {total}")
+    };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .px(px(6.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(t.border_strong)
+        .text_size(px(11.))
+        .text_color(t.muted)
+        .cursor_pointer()
+        .hover(|s| s.bg(t.hover).text_color(t.text))
+        .tooltip(ui::tip_text(tip))
+        .child(if open {
+            "‹".to_string()
+        } else {
+            format!("… +{}", total - USED_BY_SHOWN)
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if !this.used_by_open.remove(&key) {
+                this.used_by_open.insert(key.clone());
+            }
+            cx.notify();
+        }))
+}
+
 fn used_by_row(
     t: &Theme,
     id: (&'static str, usize),
     refs: &[ResourceRef],
+    open: bool,
+    key: String,
     cx: &mut Context<KubeHuman>,
 ) -> impl IntoElement {
+    let shown = if open {
+        refs.len()
+    } else {
+        refs.len().min(USED_BY_SHOWN)
+    };
     div()
         .id(id)
         .flex()
@@ -1316,7 +1387,7 @@ fn used_by_row(
         .pt(px(2.))
         .text_size(px(11.))
         .child(div().text_color(t.faint).child("Used by"))
-        .children(refs.iter().take(6).enumerate().map(|(i, r)| {
+        .children(refs.iter().take(shown).enumerate().map(|(i, r)| {
             let target = r.clone();
             div()
                 .id(("used-chip", id.1 * 100 + i))
@@ -1332,12 +1403,15 @@ fn used_by_row(
                     cx.listener(move |this, _, _, cx| this.open_resource(target.clone(), None, cx)),
                 )
         }))
-        .when(refs.len() > 6, |d| {
-            d.child(
-                div()
-                    .text_color(t.faint)
-                    .child(format!("+{} more", refs.len() - 6)),
-            )
+        .when(refs.len() > USED_BY_SHOWN, |d| {
+            d.child(more_button(
+                t,
+                ("used-more", id.1),
+                refs.len(),
+                open,
+                key,
+                cx,
+            ))
         })
 }
 

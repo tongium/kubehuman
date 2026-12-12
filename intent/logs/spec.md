@@ -6,10 +6,11 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 
 ### Viewer
 - **L1.** A Pod's detail pane (B6) gets a third tab, **Logs**.
-- **L2.** A container picker lists the Pod's containers, init containers marked. It defaults to the first app container.
+- **L2.** The toolbar starts with a **Container:** label (**Containers:** when there are several), then the Pod's containers as chips, init containers marked. It defaults to the first app container. Follow (L5) and order (L5a) are icon toggles on the right.
 - **L3.** It loads the last 1,000 lines. **Load more** fetches the last 10,000. A single load is capped at 10 MB.
 - **L4.** **Previous** shows the last terminated run of the container (like `kubectl logs --previous`). It's offered only when the container has restarted.
-- **L5.** **Follow** streams new lines as they're written. Off by default. While following, the view stays at the bottom unless the user scrolls up. At most 50,000 lines are kept; older lines drop off.
+- **L5.** **Follow** (icon toggle, highlighted when on) streams new lines as they're written. Off by default. While following, the view stays at the newest end unless the user scrolls away. At most 50,000 lines are kept; older lines drop off.
+- **L5a.** An **order** icon toggle flips between oldest first (default, newest at the bottom) and newest first (newest on top). Switching jumps to the newest line. The choice is kept while the same Pod stays open. Copy all keeps oldest-first order.
 - **L6.** Refresh (⌘R) reloads the logs. Auto-refresh (R15) doesn't touch them.
 
 ### Reading

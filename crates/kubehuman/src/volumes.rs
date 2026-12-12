@@ -178,21 +178,38 @@ impl KubeHuman {
         cx.notify();
     }
 
-    pub(crate) fn render_volume_sort(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// V2: the Volumes list header; clicking a column title sorts by it.
+    pub(crate) fn render_volume_header(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .pb(px(8.))
-            .child(ui::label(t, "SORT"))
+            .gap(px(8.))
+            .pl(px(22.))
+            .pr(px(14.))
+            .py(px(4.))
             .child(
-                crate::usage::chip(t, "vol-sort-name", "Name", !self.volume_sort_used)
+                div().flex_1().flex().child(
+                    ui::sort_title(
+                        t,
+                        "vol-sort-name",
+                        "NAME",
+                        !self.volume_sort_used,
+                        "Sort by name",
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.set_volume_sort(false, cx))),
+                ),
             )
             .child(
-                crate::usage::chip(t, "vol-sort-used", "Used", self.volume_sort_used)
+                div().w(px(72.)).flex().child(
+                    ui::sort_title(
+                        t,
+                        "vol-sort-used",
+                        "USED",
+                        self.volume_sort_used,
+                        "Sort by disk used, fullest first",
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.set_volume_sort(true, cx))),
+                ),
             )
             .into_any_element()
     }

@@ -6,12 +6,12 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 
 ### Opening it
 - **T1.** On the CronJobs page, a chart icon button sits right of the list's filter box (the modal honours that filter). Clicking it opens **CronJob analytics**, a modal that fills the window but for a margin. Esc, the close button, a click outside, or clicking the icon again closes it. Choices made in it (tab, day, filter, sort) stay until the app quits.
-- **T1b.** The title row is a slim bar, darker than the body, with no title text. On the left, a chart icon (hover: "CronJob analytics") and two tabs styled like the detail pane's (the open one filled). On the right: the viewer's offset (T9), the day (T2) and close. Both tabs share the row.
+- **T1b.** The title row is a slim bar, darker than the body, with no title text. On the left, a chart icon (hover: "CronJob analytics") and two tabs styled like the detail pane's (B6). On the right: the viewer's offset (T9), the day (T2) and close. Both tabs share the row.
 
   | Tab | Shows |
   |---|---|
   | **Summary** (default) | Tiles (T1a), runs per hour (T12), and the runs table with export (T13) |
-  | **Timeline** | Filter (T7), sort (T11), then the hour axis and heat strip (T4, T6), which stay put while the lanes (T5) scroll |
+  | **Timeline** | Filter (T7), then the sort titles (T11), hour axis and heat strip (T4, T6), which stay put while the lanes (T5) scroll |
 - **T1a.** Four tiles sum up the day for every CronJob in scope (R13) and the list's name filter, whatever the SHOW filter (T7): CronJobs (active and suspended), runs started, the busiest 15 minutes, and the peak hour. Runs come from active CronJobs only.
 
 ### What it shows
@@ -26,7 +26,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
   - Hovering a lane shows its schedule, time zone, average duration, and the number of runs that day.
 - **T6.** An hour axis labels every 3 hours, with a rule each hour, and a "now" line on today.
 - **T7.** Filter chips: **Active** (default), **Suspended**, **All**. Suspended CronJobs never fire, so Active is the default. The list's name filter and namespace scope (R13) also apply. Lanes aren't links: opening a CronJob would close the modal and lose its place.
-- **T11.** Sort chips order the lanes: **Time** (default, by first run of the day), **Frequency** (most runs that day first), or **Duration** (longest first, by the mean of that day's run durations per T10, so it matches the bars; unknown after). Ties go by first run. Each lane shows what it's sorted by: run count (`96×`), or under Duration, that mean (`1h 18m`). Lanes with no runs, or a schedule that can't be read, always go last.
+- **T11.** Column titles above the lane names (**TIME**, **RUNS**, **DURATION**, styled as U3) order the lanes: **Time** (default, by first run of the day), **Frequency** (most runs that day first), or **Duration** (longest first, by the mean of that day's run durations per T10, so it matches the bars; unknown after). Ties go by first run. Each lane shows what it's sorted by: run count (`96×`), or under Duration, that mean (`1h 18m`). Lanes with no runs, or a schedule that can't be read, always go last.
 - **T12.** **Runs per hour**: one column per local hour, 00–24, as tall as the number of runs (Jobs) that start in it, with the count on top and the hour below. Hovering a column shows the hour, its runs, and how many CronJobs they come from. Like the heat strip (T4), it counts only CronJobs that aren't suspended. Runs from the day before that spill past midnight count on their own day, not this one.
 
 ### Timing

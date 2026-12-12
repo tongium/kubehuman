@@ -641,8 +641,15 @@ impl KubeHuman {
                     .map(|l| l.items.len()),
             }
         };
+        let pinned = self.pinned_types();
+        // B5a: an open pinned type takes the highlight from Custom resources.
+        let on_pin = self.page == Page::CustomResources
+            && self
+                .custom_type
+                .as_ref()
+                .is_some_and(|c| pinned.contains(c));
         let item = |id: &'static str, icon: ui::Icon, label: &'static str, page: Page| {
-            let active = self.page == page;
+            let active = self.page == page && !(page == Page::CustomResources && on_pin);
             let fg = if active { t.accent } else { t.muted };
             div()
                 .id(id)
@@ -731,6 +738,43 @@ impl KubeHuman {
                 }
             }
             nav_items.push(item(p.id, p.icon, p.label, p.page).into_any_element());
+            // B5a: pinned custom resource types, indented under their page.
+            if p.page == Page::CustomResources {
+                for (i, r) in pinned.iter().enumerate() {
+                    let active = on_pin && self.custom_type.as_ref() == Some(r);
+                    let target = r.clone();
+                    nav_items.push(
+                        div()
+                            .id(("nav-pin", i))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(7.))
+                            .h(px(26.))
+                            .pl(px(32.))
+                            .pr(px(8.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(if active { t.text } else { t.muted })
+                            .when(active, |d| d.bg(t.selected).font_weight(FontWeight::MEDIUM))
+                            .when(!active, |d| d.hover(|s| s.bg(t.hover).text_color(t.text)))
+                            .tooltip(ui::tip_text(format!("{} · {}", r.kind, r.group)))
+                            .child(
+                                gpui::svg()
+                                    .flex_none()
+                                    .path(ui::Icon::StarFilled.path())
+                                    .size(px(11.))
+                                    .text_color(if active { t.accent } else { t.faint }),
+                            )
+                            .child(div().flex_1().truncate().child(r.kind.clone()))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.open_pinned(target.clone(), w, cx)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+            }
         }
 
         div()

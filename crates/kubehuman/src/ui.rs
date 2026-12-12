@@ -247,6 +247,11 @@ pub enum Icon {
     Back,
     Forward,
     Warn,
+    Follow,
+    Order,
+    SortDesc,
+    Star,
+    StarFilled,
 }
 
 impl Icon {
@@ -274,6 +279,11 @@ impl Icon {
             Icon::Back => "icons/chevron-left.svg",
             Icon::Forward => "icons/chevron-right.svg",
             Icon::Warn => "icons/triangle-alert.svg",
+            Icon::Follow => "icons/arrow-down-to-line.svg",
+            Icon::Order => "icons/arrow-up-down.svg",
+            Icon::SortDesc => "icons/arrow-down.svg",
+            Icon::Star => "icons/star.svg",
+            Icon::StarFilled => "icons/star-filled.svg",
         }
     }
 }
@@ -318,6 +328,38 @@ pub fn icon_button(
         .hover(move |s| s.bg(hover).text_color(text))
         .tooltip(tip(tooltip))
         .child(svg().path(icon.path()).size(px(15.)).text_color(muted))
+}
+
+/// A clickable column title that sorts by it: the active one is accented with a
+/// down arrow, the others show a faint up-down arrow.
+pub fn sort_title(
+    t: &Theme,
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    tooltip: &'static str,
+) -> Stateful<Div> {
+    let colour = if on { t.accent } else { t.faint };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(3.))
+        .h(px(20.))
+        .cursor_pointer()
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(colour)
+        .hover(|s| s.text_color(t.text))
+        .tooltip(tip(tooltip))
+        .child(label)
+        .child(
+            svg()
+                .path(if on { Icon::SortDesc } else { Icon::Order }.path())
+                .size(px(10.))
+                .text_color(colour),
+        )
 }
 
 #[cfg(test)]

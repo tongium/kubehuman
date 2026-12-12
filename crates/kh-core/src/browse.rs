@@ -9,7 +9,9 @@ use serde_json::Value;
 use crate::text::{age, duration};
 
 /// A listable resource type (like kube's `ApiResource`, without the client).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct ResType {
     pub group: String,
     pub version: String,

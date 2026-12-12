@@ -19,6 +19,8 @@ pub struct Settings {
     pub columns: Columns,
     /// Spec UI: closing the window leaves the app in the Dock instead of quitting.
     pub keep_running: bool,
+    /// Browse B5a: custom resource types pinned to the sidebar, per context.
+    pub pinned_types: BTreeMap<String, Vec<kh_core::browse::ResType>>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]

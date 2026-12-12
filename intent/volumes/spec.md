@@ -6,7 +6,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 
 ### Page
 - **V1.** A new page, **Volumes**, in a Storage section of the sidebar (B1). It lists PersistentVolumeClaims in the namespace scope (R13), as a browse page (B2, B7–B9).
-- **V2.** Each row shows name, status (Bound green, Pending amber, Lost red), capacity and storage class, plus disk used as a % of capacity with a small bar (amber from 70%, red from 90%, as U3). When inodes are fuller than bytes, the row shows inodes instead, labelled so. Rows sort by name, or by the fuller of the two with the fullest first.
+- **V2.** Each row shows name, status (Bound green, Pending amber, Lost red), capacity and storage class, plus disk used as a % of capacity with a small bar (amber from 70%, red from 90%, as U3). When inodes are fuller than bytes, the row shows inodes instead, labelled so. The used column sits at the right end of each row, under a header (**NAME**, **USED**); clicking a title sorts by name, or by the fuller of the two with the fullest first (as U3).
 - **V3.** A claim expands to the pods that mount it (B3), matched by `spec.volumes[].persistentVolumeClaim.claimName` in the same namespace. A pod that mounts several claims appears under each.
 
 ### Disk usage

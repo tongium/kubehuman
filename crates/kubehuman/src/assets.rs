@@ -22,6 +22,23 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/chevron-right.svg"),
     ),
     (
+        "icons/arrow-down.svg",
+        include_bytes!("../assets/icons/arrow-down.svg"),
+    ),
+    (
+        "icons/arrow-down-to-line.svg",
+        include_bytes!("../assets/icons/arrow-down-to-line.svg"),
+    ),
+    (
+        "icons/arrow-up-down.svg",
+        include_bytes!("../assets/icons/arrow-up-down.svg"),
+    ),
+    ("icons/star.svg", include_bytes!("../assets/icons/star.svg")),
+    (
+        "icons/star-filled.svg",
+        include_bytes!("../assets/icons/star-filled.svg"),
+    ),
+    (
         "icons/triangle-alert.svg",
         include_bytes!("../assets/icons/triangle-alert.svg"),
     ),

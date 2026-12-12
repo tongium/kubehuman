@@ -11,7 +11,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 ### Keys per pane
 | Pane | ↑ ↓ | ← → | Enter | Esc |
 |---|---|---|---|---|
-| Sidebar | Previous or next page, shown at once | — | Focus the list | — |
+| Sidebar | Previous or next page or pinned type ([B5a](../browse/spec.md)), shown at once | — | Focus the list | — |
 | List (its filter field keeps focus, so typing filters) | Open the previous or next row, scrolled into view | Move the text cursor | Expand or collapse a parent row (B3); pick a type (Custom resources) | Clear the filter; if empty, close the detail |
 | Detail | Scroll | Previous or next tab | — | Focus the list |
 | Search field | Open the previous or next result | Move the text cursor | Focus the detail | Clear and go back (unchanged) |

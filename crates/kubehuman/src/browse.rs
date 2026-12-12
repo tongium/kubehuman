@@ -461,6 +461,40 @@ impl KubeHuman {
         }
     }
 
+    /// B5a: this context's pinned custom resource types.
+    pub(crate) fn pinned_types(&self) -> &[ResType] {
+        self.context
+            .as_ref()
+            .and_then(|c| self.settings.pinned_types.get(c))
+            .map_or(&[], |v| v.as_slice())
+    }
+
+    /// B5a: pins a type to the sidebar, or unpins it.
+    pub(crate) fn toggle_pin(&mut self, r: ResType, cx: &mut Context<Self>) {
+        let Some(ctx) = self.context.clone() else {
+            return;
+        };
+        let pins = self.settings.pinned_types.entry(ctx.clone()).or_default();
+        if let Some(i) = pins.iter().position(|p| *p == r) {
+            pins.remove(i);
+        } else {
+            pins.push(r);
+        }
+        if pins.is_empty() {
+            self.settings.pinned_types.remove(&ctx);
+        }
+        self.settings.save();
+        cx.notify();
+    }
+
+    /// B5a: a pinned type's sidebar item opens its list.
+    pub(crate) fn open_pinned(&mut self, r: ResType, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(Page::CustomResources, window, cx);
+        if self.custom_type.as_ref() != Some(&r) {
+            self.set_custom_type(Some(r), cx);
+        }
+    }
+
     pub(crate) fn set_custom_type(&mut self, r: Option<ResType>, cx: &mut Context<Self>) {
         self.custom_type = r;
         self.browse_open = None;
@@ -720,24 +754,22 @@ impl KubeHuman {
         }
 
         self.list_column(t, cx)
-            // Usage U3: sort Nodes by CPU or memory.
+            // Usage U3: column titles sort Nodes by name, CPU or memory.
             .when(self.page == Page::Nodes, |d| {
                 d.child(
                     div()
-                        .pt(px(8.))
                         .border_b_1()
                         .border_color(t.border)
-                        .child(self.render_node_sort(t, cx)),
+                        .child(self.render_node_header(t, cx)),
                 )
             })
-            // Volumes V2: sort by name or used %.
+            // Volumes V2: column titles sort by name or used %.
             .when(self.page == Page::Volumes, |d| {
                 d.child(
                     div()
-                        .pt(px(8.))
                         .border_b_1()
                         .border_color(t.border)
-                        .child(self.render_volume_sort(t, cx)),
+                        .child(self.render_volume_header(t, cx)),
                 )
             })
             .when(self.page == Page::CustomResources, |d| {
@@ -767,6 +799,14 @@ impl KubeHuman {
                                 .text_color(t.faint)
                                 .child(primary.group.clone()),
                         )
+                        .child({
+                            let pin = primary.clone();
+                            pin_star(t, ("crd-pin-open", 0), self.pinned_types().contains(&pin))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_pin(pin.clone(), cx)
+                                }))
+                        })
                         .on_click(cx.listener(|this, _, _, cx| this.set_custom_type(None, cx))),
                 )
             })
@@ -917,15 +957,16 @@ impl KubeHuman {
                             .child(meta.join(" · ")),
                     ),
             )
+            .child(status_chip(t, &status))
+            // U3, V2: usage sits last so it lines up under the column titles.
+            .when(row.obj.kind == "PersistentVolumeClaim", |d| {
+                d.child(self.claim_row_usage(t, &row.obj))
+            })
             .children(
                 (row.obj.kind == "Node")
                     .then(|| self.node_row_usage(t, &row.obj))
                     .flatten(),
             )
-            .when(row.obj.kind == "PersistentVolumeClaim", |d| {
-                d.child(self.claim_row_usage(t, &row.obj))
-            })
-            .child(status_chip(t, &status))
             .on_click(cx.listener(move |this, _, _, cx| {
                 // B3: opening a top-level row expands it and collapses the others;
                 // a child row leaves its parent open. The chevron still toggles.
@@ -979,6 +1020,8 @@ impl KubeHuman {
                         );
                     }
                     let target = r.clone();
+                    let pin = r.clone();
+                    let pinned = self.pinned_types().contains(r);
                     let cursor = self.type_cursor == Some(i);
                     children.push(
                         div()
@@ -1006,6 +1049,12 @@ impl KubeHuman {
                                 } else {
                                     "cluster"
                                 }
+                            )))
+                            .child(pin_star(t, ("crd-pin", i), pinned).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_pin(pin.clone(), cx)
+                                },
                             )))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_custom_type(Some(target.clone()), cx)
@@ -1066,7 +1115,6 @@ impl KubeHuman {
             .gap(px(10.))
             .px(px(20.))
             .pt(px(18.))
-            .pb(px(12.))
             .border_b_1()
             .border_color(t.border)
             .child(
@@ -1132,10 +1180,12 @@ impl KubeHuman {
                         .text_color(t.faint),
                     ),
             )
+            // B6: the tabs sit on the header's bottom rule.
             .child(
                 div()
                     .flex()
-                    .gap(px(4.))
+                    .h(px(32.))
+                    .ml(px(-10.))
                     .child(
                         tab_button(t, "tab-summary", "Summary", tab == DetailTab::Summary)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1479,26 +1529,51 @@ fn status_chip(t: &Theme, s: &Status) -> Div {
         })
 }
 
+/// B5a: the star that pins a custom resource type to the sidebar.
+fn pin_star(t: &Theme, id: (&'static str, usize), pinned: bool) -> Stateful<Div> {
+    let (icon, colour, tip) = if pinned {
+        (ui::Icon::StarFilled, t.warn, "Unpin from sidebar")
+    } else {
+        (ui::Icon::Star, t.faint, "Pin to sidebar")
+    };
+    div()
+        .id(id)
+        .flex_none()
+        .p(px(3.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(t.hover))
+        .tooltip(ui::tip(tip))
+        .child(
+            gpui::svg()
+                .path(icon.path())
+                .size(px(14.))
+                .text_color(colour),
+        )
+}
+
 pub(crate) fn tab_button(
     t: &Theme,
     id: &'static str,
     label: &'static str,
     active: bool,
 ) -> Stateful<Div> {
+    // An underline tab: it fills its row's height, the open one marked in accent.
     div()
         .id(id)
+        .h_full()
         .px(px(10.))
-        .h(px(26.))
         .flex()
         .items_center()
-        .rounded(px(6.))
+        .border_b_2()
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .when(active, |d| d.bg(t.selected).text_color(t.text))
+        .when(active, |d| d.border_color(t.accent).text_color(t.text))
         .when(!active, |d| {
-            d.text_color(t.muted)
-                .hover(|s| s.bg(t.hover).text_color(t.text))
+            d.border_color(t.accent.opacity(0.))
+                .text_color(t.muted)
+                .hover(|s| s.text_color(t.text).border_color(t.border_strong))
         })
         .child(label)
 }

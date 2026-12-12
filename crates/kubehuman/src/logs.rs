@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use gpui::{
-    AnyElement, Context, FontWeight, HighlightStyle, IntoElement, ListHorizontalSizingBehavior,
-    Overflow, SharedString, StyledText, Task, Window, div, prelude::*, px, uniform_list,
+    AnyElement, Context, Div, FontWeight, HighlightStyle, IntoElement,
+    ListHorizontalSizingBehavior, Overflow, SharedString, Stateful, StyledText, Task, Window, div,
+    prelude::*, px, svg, uniform_list,
 };
 use kh_core::browse::{RawObject, ResType};
 use kh_core::logs::{Level, LogLine, json_tokens, parse_line, pretty_json};
@@ -37,6 +38,8 @@ pub struct LogView {
     pub container: String,
     pub previous: bool,
     pub follow: bool,
+    /// L5a: newest line on top instead of at the bottom.
+    pub newest_first: bool,
     pub tail: i64,
     pub lines: VecDeque<Arc<LogLine>>,
     /// The sequence number of `lines[0]`; each line keeps its number as old ones drop off.
@@ -62,6 +65,16 @@ impl LogView {
     fn passes(&self, l: &LogLine) -> bool {
         (self.level.is_none() || l.level == self.level)
             && (self.filter.is_empty() || find_ci(&l.raw, &self.filter).is_some())
+    }
+
+    /// The sequence number of the line at list row `i`, honouring the order (L5a).
+    fn shown_at(&self, i: usize) -> Option<u64> {
+        let i = if self.newest_first {
+            self.shown.len().checked_sub(i + 1)?
+        } else {
+            i
+        };
+        self.shown.get(i).copied()
     }
 
     fn refilter(&mut self) {
@@ -179,10 +192,10 @@ impl KubeHuman {
         self.log_seq += 1;
         let generation = self.log_seq;
         let namespace = pod.namespace.clone().unwrap_or_default();
-        // Keep the filter and level when only the options change.
-        let (filter, level) = match &self.logs {
-            Some(l) if l.key == pod.key() => (l.filter.clone(), l.level),
-            _ => (String::new(), None),
+        // Keep the filter, level and order when only the options change.
+        let (filter, level, newest_first) = match &self.logs {
+            Some(l) if l.key == pod.key() => (l.filter.clone(), l.level, l.newest_first),
+            _ => (String::new(), None, false),
         };
         let req = LogRequest {
             context: ctx.clone(),
@@ -210,6 +223,7 @@ impl KubeHuman {
             container,
             previous,
             follow,
+            newest_first,
             tail,
             lines: VecDeque::new(),
             first_seq: 0,
@@ -232,11 +246,19 @@ impl KubeHuman {
         };
         match ev {
             LogEvent::Lines(v) => {
-                // L5: stay at the bottom unless the user scrolled up.
-                let stick = self.log_scroll.is_scrolled_to_end().unwrap_or(true);
-                l.push(v);
-                if stick {
-                    self.log_scroll.scroll_to_bottom();
+                // L5: stay at the newest end unless the user scrolled away.
+                if l.newest_first {
+                    let stick = crate::scrollbar::base(&self.log_scroll).offset().y >= px(-1.);
+                    l.push(v);
+                    if stick {
+                        self.log_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+                    }
+                } else {
+                    let stick = self.log_scroll.is_scrolled_to_end().unwrap_or(true);
+                    l.push(v);
+                    if stick {
+                        self.log_scroll.scroll_to_bottom();
+                    }
                 }
             }
             LogEvent::Failed(e) => l.error = Some(e),
@@ -279,6 +301,19 @@ impl KubeHuman {
         if let Some(l) = self.logs.as_mut() {
             l.level = level;
             l.refilter();
+            cx.notify();
+        }
+    }
+
+    /// L5a: flips between oldest first and newest first, landing on the newest line.
+    fn toggle_log_order(&mut self, cx: &mut Context<Self>) {
+        if let Some(l) = self.logs.as_mut() {
+            l.newest_first = !l.newest_first;
+            if l.newest_first {
+                self.log_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+            } else {
+                self.log_scroll.scroll_to_bottom();
+            }
             cx.notify();
         }
     }
@@ -364,6 +399,17 @@ impl KubeHuman {
             .py(px(10.))
             .border_b_1()
             .border_color(t.border)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(t.faint)
+                    .child(if list.len() > 1 {
+                        "Containers:"
+                    } else {
+                        "Container:"
+                    }),
+            )
             .children(list.iter().filter(|_| list.len() > 1).map(|c| {
                 let name = c.name.clone();
                 let label = if c.init {
@@ -392,7 +438,8 @@ impl KubeHuman {
                 d.child(
                     div()
                         .text_size(px(12.))
-                        .text_color(t.muted)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text)
                         .child(l.container.clone()),
                 )
             })
@@ -413,16 +460,39 @@ impl KubeHuman {
                         })),
                 )
             })
+            .child(div().flex_1())
             .when(!l.previous, |d| {
                 d.child(
-                    chip("log-follow".into(), "Follow".into(), l.follow)
-                        .tooltip(ui::tip("Stream new lines as they're written."))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.restart_logs(|_, _, follow, _| *follow = !*follow, cx)
-                        })),
+                    toggle_icon(
+                        t,
+                        "log-follow",
+                        ui::Icon::Follow,
+                        l.follow,
+                        if l.follow {
+                            "Following new lines. Click to stop."
+                        } else {
+                            "Follow: stream new lines as they're written."
+                        },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.restart_logs(|_, _, follow, _| *follow = !*follow, cx)
+                    })),
                 )
             })
-            .child(div().flex_1())
+            .child(
+                toggle_icon(
+                    t,
+                    "log-order",
+                    ui::Icon::Order,
+                    l.newest_first,
+                    if l.newest_first {
+                        "Newest first. Click for oldest first."
+                    } else {
+                        "Oldest first. Click for newest first."
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_log_order(cx))),
+            )
             .when(
                 !l.follow && !l.loading && l.tail < TAIL_MORE && l.lines.len() as i64 >= l.tail,
                 |d| {
@@ -515,7 +585,13 @@ impl KubeHuman {
                 .iter()
                 .enumerate()
                 .max_by_key(|(_, s)| l.line(**s).map_or(0, |x| shown_chars(x)))
-                .map(|(i, _)| i);
+                .map(|(i, _)| {
+                    if l.newest_first {
+                        l.shown.len() - 1 - i
+                    } else {
+                        i
+                    }
+                });
             let mut list = uniform_list(
                 "log-lines",
                 l.shown.len(),
@@ -527,7 +603,7 @@ impl KubeHuman {
                         };
                         let rows: Vec<(u64, Arc<LogLine>)> = range
                             .filter_map(|i| {
-                                let s = *l.shown.get(i)?;
+                                let s = l.shown_at(i)?;
                                 Some((s, l.line(s)?.clone()))
                             })
                             .collect();
@@ -771,5 +847,75 @@ fn local_time_ms(ms: i64) -> String {
         at.strftime("%H:%M:%S%.3f").to_string()
     } else {
         at.strftime("%m-%d %H:%M:%S").to_string()
+    }
+}
+
+/// An icon button that shows an on/off state (Follow, order).
+fn toggle_icon(
+    t: &Theme,
+    id: &'static str,
+    icon: ui::Icon,
+    on: bool,
+    tooltip: &'static str,
+) -> Stateful<Div> {
+    let colour = if on { t.accent } else { t.muted };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if on { t.accent } else { t.accent.opacity(0.) })
+        .when(on, |d| d.bg(t.accent_soft))
+        .when(!on, |d| d.hover(|s| s.bg(t.hover)))
+        .cursor_pointer()
+        .tooltip(ui::tip(tooltip))
+        .child(svg().path(icon.path()).size(px(15.)).text_color(colour))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(newest_first: bool) -> LogView {
+        let mut v = LogView {
+            ctx: String::new(),
+            key: String::new(),
+            container: String::new(),
+            previous: false,
+            follow: false,
+            newest_first,
+            tail: TAIL,
+            lines: VecDeque::new(),
+            first_seq: 0,
+            shown: Vec::new(),
+            filter: String::new(),
+            level: None,
+            levels_seen: false,
+            selected: None,
+            loading: false,
+            error: None,
+            generation: 0,
+            _task: None,
+        };
+        v.push(vec!["a".into(), "b".into(), "c".into()]);
+        v
+    }
+
+    #[test]
+    fn order_maps_rows_to_lines() {
+        let old = view(false);
+        assert_eq!(
+            (0..4).map(|i| old.shown_at(i)).collect::<Vec<_>>(),
+            [Some(0), Some(1), Some(2), None]
+        );
+        let new = view(true);
+        assert_eq!(
+            (0..4).map(|i| new.shown_at(i)).collect::<Vec<_>>(),
+            [Some(2), Some(1), Some(0), None]
+        );
     }
 }

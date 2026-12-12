@@ -341,8 +341,8 @@ impl KubeHuman {
             .child(
                 div()
                     .flex()
+                    .h_full()
                     .items_center()
-                    .gap(px(4.))
                     // The modal's only title: an icon, then tabs styled like the detail pane's.
                     .child(
                         div()
@@ -421,7 +421,7 @@ impl KubeHuman {
                     .child(self.render_runs_table(t, &data.rows, cx)),
             ),
             CronTab::Timeline => {
-                // T7, T11, T13: filter, sort, export.
+                // T7, T13: filter, export.
                 let toolbar = div()
                     .flex()
                     .flex_wrap()
@@ -449,27 +449,6 @@ impl KubeHuman {
                         chip("cron-f-all", "All", filter == CronFilter::All).on_click(cx.listener(
                             |this, _, _, cx| this.set_cron(|c| c.filter = CronFilter::All, cx),
                         )),
-                    )
-                    .child(div().w(px(14.)))
-                    .child(ui::label(t, "SORT"))
-                    .child(
-                        chip("cron-s-time", "Time", sort == LaneSort::Time).on_click(cx.listener(
-                            |this, _, _, cx| this.set_cron(|c| c.sort = LaneSort::Time, cx),
-                        )),
-                    )
-                    .child(
-                        chip("cron-s-freq", "Frequency", sort == LaneSort::Frequency).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.set_cron(|c| c.sort = LaneSort::Frequency, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        chip("cron-s-dur", "Duration", sort == LaneSort::Duration).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.set_cron(|c| c.sort = LaneSort::Duration, cx)
-                            }),
-                        ),
                     );
                 // T6: the hour axis and heat strip stay put while the lanes scroll.
                 let sticky = div()
@@ -479,7 +458,7 @@ impl KubeHuman {
                     .pb(px(8.))
                     .border_b_1()
                     .border_color(t.border)
-                    .child(self.render_heat(t, tl));
+                    .child(self.render_heat(t, tl, sort, cx));
                 (
                     Some(toolbar),
                     Some(sticky),
@@ -702,7 +681,7 @@ impl KubeHuman {
     }
 
     /// T4, T6: the hour axis over the heat strip.
-    fn render_heat(&self, t: &Theme, tl: &Timeline) -> Div {
+    fn render_heat(&self, t: &Theme, tl: &Timeline, sort: LaneSort, cx: &mut Context<Self>) -> Div {
         let max = tl.slots.iter().copied().max().unwrap_or(0).max(1);
         let heat_cells: Vec<AnyElement> = tl
             .slots
@@ -735,7 +714,42 @@ impl KubeHuman {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(div().flex().child(gutter(div())).child(axis))
+            // T11: column titles above the lane names sort the lanes.
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .child(gutter(
+                        div().flex().gap(px(12.)).children(
+                            [
+                                (
+                                    "cron-s-time",
+                                    "TIME",
+                                    LaneSort::Time,
+                                    "Sort by first run of the day",
+                                ),
+                                (
+                                    "cron-s-freq",
+                                    "RUNS",
+                                    LaneSort::Frequency,
+                                    "Sort by runs that day, most first",
+                                ),
+                                (
+                                    "cron-s-dur",
+                                    "DURATION",
+                                    LaneSort::Duration,
+                                    "Sort by mean run duration, longest first",
+                                ),
+                            ]
+                            .map(|(id, label, by, tip)| {
+                                ui::sort_title(t, id, label, sort == by, tip).on_click(cx.listener(
+                                    move |this, _, _, cx| this.set_cron(|c| c.sort = by, cx),
+                                ))
+                            }),
+                        ),
+                    ))
+                    .child(axis),
+            )
             .child(
                 div()
                     .flex()
@@ -1065,8 +1079,6 @@ fn utc_offset(secs: i32) -> String {
     }
 }
 
-/// T1b: a folder tab. The active one opens onto the body: it covers the header's
-/// bottom rule, `___|‾‾‾‾|___`.
 /// T4: shade by how many run, relative to the busiest slot.
 fn heat(t: &Theme, n: u32, max: u32) -> Rgba {
     if n == 0 {

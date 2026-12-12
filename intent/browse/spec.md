@@ -27,9 +27,11 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   - Service → the Pods its `spec.selector` matches, in its namespace. No selector (e.g. ExternalName) matches none.
 - **B4.** ConfigMaps and Secrets pages use the snapshot (R5–R8, R15). Secrets are never loaded through the browse path, so they can't appear unmasked in YAML.
 - **B5.** Custom resources: the list first shows installed types grouped by API group, from `customresourcedefinitions`. On 403 it falls back to API discovery. Picking a type lists its objects.
+- **B5a.** A star on each type (in the type list, and beside the open type's name) pins it to the sidebar, indented under Custom resources. Clicking a pinned item opens that type's list. Click the star again to unpin. Pins are saved per context in settings.
 
 ### Detail
 - **B6.** Selecting a row opens a detail pane with two tabs:
+  - **Tab style:** underline tabs on the header's bottom rule. The open one has full-colour text and an accent underline; the others are muted.
   - **Summary:** a readable view per kind (table below).
   - **Long text in the detail pane:** names, field labels and key names wrap. Fixed-height text (header status, Usage pod rows) shows the full text on hover.
   - **YAML:** the full object, read-only, syntax-coloured and selectable (R17). `metadata.managedFields` is dropped.

@@ -84,13 +84,39 @@ impl KubeHuman {
         }
         match (self.pane(window, cx), key) {
             (Pane::Sidebar, NavKey::Up | NavKey::Down) => {
-                let at = PAGES.iter().position(|p| p.page == self.page);
+                // The sidebar's order: each page, then (under Custom resources) its pins (B5a).
+                let mut items: Vec<(Page, Option<ResType>)> = Vec::new();
+                for p in &PAGES {
+                    items.push((p.page, None));
+                    if p.page == Page::CustomResources {
+                        items.extend(
+                            self.pinned_types()
+                                .iter()
+                                .map(|r| (Page::CustomResources, Some(r.clone()))),
+                        );
+                    }
+                }
+                let here = (self.page == Page::CustomResources)
+                    .then(|| self.custom_type.clone())
+                    .flatten()
+                    .filter(|c| self.pinned_types().contains(c));
+                let at = items
+                    .iter()
+                    .position(|(p, r)| *p == self.page && *r == here);
                 let next = match (at, key) {
                     (None, _) => 0,
                     (Some(i), NavKey::Up) => i.saturating_sub(1),
-                    (Some(i), _) => (i + 1).min(PAGES.len() - 1),
+                    (Some(i), _) => (i + 1).min(items.len() - 1),
                 };
-                self.show_page(PAGES[next].page, window, cx);
+                match items[next].clone() {
+                    (_, Some(r)) => self.open_pinned(r, window, cx),
+                    (Page::CustomResources, None) if self.page == Page::CustomResources => {
+                        if self.custom_type.is_some() {
+                            self.set_custom_type(None, cx);
+                        }
+                    }
+                    (page, None) => self.show_page(page, window, cx),
+                }
                 self.focus_pane(Pane::Sidebar, window, cx);
             }
             (Pane::Sidebar, NavKey::Enter | NavKey::Right) => {
