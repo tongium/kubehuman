@@ -23,7 +23,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find b
 - **R6.** Show values decoded from base64 and **masked**. The user reveals keys one at a time. Values re-mask when the user leaves the secret.
 - **R7.** **Copy value** on each key copies the decoded value without needing to reveal it. The confirmation shows the key name only.
 - **R8.** Binary values are shown as "binary, N bytes" and are copied as base64.
-- **R17.** Shown values (revealed secrets, ConfigMap values, literal env values) can be partly selected: drag, shift-click to extend, double-click for all. ⌘C copies the selection, and secret selections use the concealed clipboard (see Design → Clipboard). Selections clear when a value re-masks or the view changes.
+- **R17.** Shown values (revealed secrets, ConfigMap values, literal env values) and the detail pane's other text (name, namespace, age, apiVersion, field labels, key names) can be partly selected, one piece at a time: drag, shift-click to extend, double-click for all. ⌘C copies the selection, and secret selections use the concealed clipboard (see Design → Clipboard). Selections clear when a value re-masks or the view changes.
 
 ### Config search
 - **R9.** A case-insensitive substring search over keys and values in:

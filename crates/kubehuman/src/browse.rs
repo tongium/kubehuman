@@ -1065,12 +1065,18 @@ impl KubeHuman {
                     .child(ui::badge(obj.kind.clone(), t.success, t.hover))
                     .child(
                         div()
-                            .flex_1()
+                            .flex_shrink(1.)
                             .min_w(px(0.))
                             .truncate()
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(obj.name.clone()),
+                            .child(self.selectable_label(
+                                t,
+                                ("detail-name", 0),
+                                format!("name/{}/{key}", obj.kind),
+                                obj.name.clone(),
+                                cx,
+                            )),
                     )
                     .child(
                         ui::icon_button(t, "copy-name", ui::Icon::Copy, "Copy name").on_click(
@@ -1088,9 +1094,25 @@ impl KubeHuman {
                     .text_size(px(12.))
                     .text_color(t.muted)
                     .child(status_chip(t, &browse::row_status(obj)))
-                    .children(obj.namespace.clone())
-                    .children(obj.created.map(|c| format!("{} old", age(c, now))))
-                    .child(div().text_color(t.faint).child(api_version)),
+                    .children(obj.namespace.clone().map(|ns| {
+                        let field = format!("ns/{}/{key}", obj.kind);
+                        self.selectable_label(t, ("detail-ns", 0), field, ns, cx)
+                    }))
+                    .children(obj.created.map(|c| {
+                        let field = format!("age/{}/{key}", obj.kind);
+                        let text = format!("{} old", age(c, now));
+                        self.selectable_label(t, ("detail-age", 0), field, text, cx)
+                    }))
+                    .child(
+                        self.selectable_label(
+                            t,
+                            ("detail-api", 0),
+                            format!("api/{}/{key}", obj.kind),
+                            api_version,
+                            cx,
+                        )
+                        .text_color(t.faint),
+                    ),
             )
             .child(
                 div()
@@ -1211,7 +1233,13 @@ impl KubeHuman {
                         .truncate()
                         .text_size(px(12.))
                         .text_color(t.muted)
-                        .child(label.clone()),
+                        .child(this.selectable_label(
+                            t,
+                            ("summary-label", n),
+                            format!("summary-label/{}/{key}/{n}", obj.kind),
+                            label.clone(),
+                            cx,
+                        )),
                 )
                 .child(div().flex_1().min_w(px(0.)).child(this.selectable(
                     t,

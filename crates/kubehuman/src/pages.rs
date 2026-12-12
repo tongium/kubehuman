@@ -679,6 +679,11 @@ impl KubeHuman {
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut meta: Vec<String> = vec![r.namespace.clone()];
         let mut extra: Option<AnyElement> = None;
+        let key_name = |i: usize, name: &str, cx: &mut Context<Self>| {
+            let field = field_id(&r, &format!("key:{name}"));
+            self.selectable_label(t, ("key-name", i), field, name.to_string(), cx)
+                .into_any_element()
+        };
 
         match r.kind {
             Kind::Secret => {
@@ -711,7 +716,7 @@ impl KubeHuman {
                     };
                     let (k1, k2, v) = (key.clone(), key.clone(), value.clone());
                     rows.push(
-                        key_row(t, ("key", i), key, focused, value_el)
+                        key_row(t, ("key", i), key_name(i, key, cx), focused, value_el)
                             .child_actions(vec![
                                 (!value.is_binary()).then(|| {
                                     let (icon, tip) = if revealed {
@@ -776,7 +781,7 @@ impl KubeHuman {
                     };
                     let k = key.clone();
                     rows.push(
-                        key_row(t, ("key", i), key, focused, value_el)
+                        key_row(t, ("key", i), key_name(i, key, cx), focused, value_el)
                             .child_actions(vec![copy.map(|text| {
                                 ui::icon_button(t, ("copy", i), ui::Icon::Copy, "Copy value")
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -846,7 +851,7 @@ impl KubeHuman {
                         key_row(
                             t,
                             ("key", i),
-                            &format!("{}: {}", e.container, e.name),
+                            key_name(i, &format!("{}: {}", e.container, e.name), cx),
                             focused,
                             value_el,
                         )
@@ -903,12 +908,18 @@ impl KubeHuman {
                     .child(ui::kind_badge(t, r.kind))
                     .child(
                         div()
-                            .flex_1()
+                            .flex_shrink(1.)
                             .min_w(px(0.))
                             .truncate()
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(r.name.clone()),
+                            .child(self.selectable_label(
+                                t,
+                                ("detail-name", 0),
+                                field_id(&r, "name:"),
+                                r.name.clone(),
+                                cx,
+                            )),
                     )
                     .child(
                         ui::icon_button(t, "copy-name", ui::Icon::Copy, "Copy name").on_click(
@@ -922,7 +933,13 @@ impl KubeHuman {
                 div()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child(meta.join("  ·  ")),
+                    .child(self.selectable_label(
+                        t,
+                        ("detail-meta", 0),
+                        field_id(&r, "meta:"),
+                        meta.join("  ·  "),
+                        cx,
+                    )),
             )
             .when(r.kind != Kind::Secret && r.kind != Kind::ConfigMap, |d| d)
             .when(matches!(r.kind, Kind::Secret | Kind::ConfigMap), |d| {
@@ -993,6 +1010,39 @@ impl KubeHuman {
         base: &[(std::ops::Range<usize>, HighlightStyle)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.select_area(t, id, field, key, text, secret, base, cx)
+            .font_family(MONO)
+            .text_size(px(12.))
+            .text_color(t.text)
+            .into_any_element()
+    }
+
+    /// Selectable plain text (name, labels, key names) that takes the caller's text style.
+    pub(crate) fn selectable_label(
+        &self,
+        t: &Theme,
+        id: (&'static str, usize),
+        field: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let key = text.clone();
+        self.select_area(t, id, field, &key, text, false, &[], cx)
+    }
+
+    /// The selection mechanics behind [`Self::selectable_styled`], without a text style.
+    #[allow(clippy::too_many_arguments)]
+    fn select_area(
+        &self,
+        t: &Theme,
+        id: (&'static str, usize),
+        field: String,
+        key: &str,
+        text: String,
+        secret: bool,
+        base: &[(std::ops::Range<usize>, HighlightStyle)],
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let range = self
             .selection
             .as_ref()
@@ -1019,9 +1069,6 @@ impl KubeHuman {
         let key = key.to_string();
         div()
             .id(id)
-            .font_family(MONO)
-            .text_size(px(12.))
-            .text_color(t.text)
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1072,7 +1119,6 @@ impl KubeHuman {
                 }
             }))
             .child(styled)
-            .into_any_element()
     }
 }
 
@@ -1222,7 +1268,7 @@ pub(crate) fn search_box(t: &Theme, input: AnyElement, h: f32) -> Div {
 struct KeyRow {
     inner: gpui::Stateful<Div>,
     value: AnyElement,
-    key: String,
+    key: AnyElement,
     focused: bool,
     t: Theme,
     actions: Vec<AnyElement>,
@@ -1231,14 +1277,14 @@ struct KeyRow {
 fn key_row(
     t: &Theme,
     id: (&'static str, usize),
-    key: &str,
+    key: AnyElement,
     focused: bool,
     value: AnyElement,
 ) -> KeyRow {
     KeyRow {
         inner: div().id(id),
         value,
-        key: key.to_string(),
+        key,
         focused,
         t: *t,
         actions: Vec::new(),
