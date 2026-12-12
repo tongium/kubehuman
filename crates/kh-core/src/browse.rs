@@ -87,7 +87,7 @@ impl ResType {
         match (self.group.as_str(), self.kind.as_str()) {
             ("apps", "Deployment") | ("apps", "StatefulSet") => Some(Self::pods()),
             ("batch", "CronJob") => Some(Self::jobs()),
-            ("", "PersistentVolumeClaim") => Some(Self::pods()),
+            ("", "PersistentVolumeClaim") | ("", "Service") => Some(Self::pods()),
             _ => None,
         }
     }
@@ -236,6 +236,62 @@ pub fn group_children(
         v.sort_by(|a, b| a.name.cmp(&b.name));
     }
     out
+}
+
+/// B3: whether a Service's `spec.selector` matches `pod`. No selector matches nothing.
+pub fn selects(service: &RawObject, pod: &RawObject) -> bool {
+    let Some(sel) = service
+        .body
+        .pointer("/spec/selector")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+    else {
+        return false;
+    };
+    pod.namespace == service.namespace
+        && sel.iter().all(|(k, v)| {
+            v.as_str()
+                .is_some_and(|v| pod.labels.get(k).map(String::as_str) == Some(v))
+        })
+}
+
+/// B3: the Pods each Service selects, keyed by the Service's [`RawObject::key`].
+pub fn group_selected(
+    services: &[Arc<RawObject>],
+    pods: &[Arc<RawObject>],
+) -> HashMap<String, Vec<Arc<RawObject>>> {
+    // Only Pods in a Service's own namespace can match, so large clusters stay fast.
+    let mut by_ns: HashMap<Option<&str>, Vec<&Arc<RawObject>>> = HashMap::new();
+    for p in pods {
+        by_ns.entry(p.namespace.as_deref()).or_default().push(p);
+    }
+    let mut out = HashMap::new();
+    for s in services {
+        let Some(candidates) = by_ns.get(&s.namespace.as_deref()) else {
+            continue;
+        };
+        let mut kids: Vec<Arc<RawObject>> = candidates
+            .iter()
+            .filter(|p| selects(s, p))
+            .map(|p| Arc::clone(p))
+            .collect();
+        if !kids.is_empty() {
+            kids.sort_by(|a, b| a.name.cmp(&b.name));
+            out.insert(s.key(), kids);
+        }
+    }
+    out
+}
+
+/// B11: the Deployment or StatefulSet that owns `pod`, as its type and key.
+pub fn pod_workload(pod: &RawObject) -> Option<(ResType, String)> {
+    let ns = pod.namespace.as_deref().unwrap_or("");
+    [
+        ("Deployment", ResType::deployments()),
+        ("StatefulSet", ResType::stateful_sets()),
+    ]
+    .into_iter()
+    .find_map(|(kind, res)| parent_name(kind, pod).map(|n| (res, format!("{ns}/{n}"))))
 }
 
 /// The names of `child`'s parents of kind `parent_kind`: one at most, except claims (V3).
@@ -1012,6 +1068,59 @@ mod tests {
         let grouped = group_children("Deployment", &pods);
         assert_eq!(grouped["ns/api"].len(), 1);
         assert_eq!(grouped["ns/api-v2"][0].name, "api-v2-55-b");
+    }
+
+    #[test]
+    fn services_select_pods_by_labels() {
+        let svc = |sel: Value| {
+            Arc::new(obj(
+                json!({"metadata":{"name":"web","namespace":"ns"},"spec":{"selector":sel}}),
+                "Service",
+            ))
+        };
+        let labelled = |name: &str, ns: &str, app: &str| {
+            Arc::new(obj(
+                json!({"metadata":{"name":name,"namespace":ns,"labels":{"app":app,"tier":"fe"}}}),
+                "Pod",
+            ))
+        };
+        let pods = vec![
+            labelled("web-b", "ns", "web"),
+            labelled("web-a", "ns", "web"),
+            labelled("api-a", "ns", "api"),
+            labelled("web-x", "other", "web"),
+        ];
+        let other = Arc::new(obj(
+            json!({"metadata":{"name":"web","namespace":"other"},"spec":{"selector":{"app":"web"}}}),
+            "Service",
+        ));
+        let grouped = group_selected(&[svc(json!({"app":"web"})), other], &pods);
+        let names: Vec<&str> = grouped["other/web"]
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, ["web-x"]);
+        let names: Vec<&str> = grouped["ns/web"].iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["web-a", "web-b"]);
+        assert!(!selects(&svc(json!({"app":"web","tier":"be"})), &pods[0]));
+        assert!(group_selected(&[svc(json!({}))], &pods).is_empty());
+        assert!(group_selected(&[svc(Value::Null)], &pods).is_empty());
+    }
+
+    #[test]
+    fn pods_name_their_workload() {
+        let p = pod("api-7f9-a", ("ReplicaSet", "api-7f9"), Some("7f9"));
+        assert_eq!(
+            pod_workload(&p),
+            Some((ResType::deployments(), "ns/api".into()))
+        );
+        let p = pod("db-0", ("StatefulSet", "db"), None);
+        assert_eq!(
+            pod_workload(&p),
+            Some((ResType::stateful_sets(), "ns/db".into()))
+        );
+        let p = pod("job-x", ("Job", "job"), None);
+        assert_eq!(pod_workload(&p), None);
     }
 
     fn pod_with(status: Value) -> RawObject {

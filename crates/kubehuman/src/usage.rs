@@ -527,12 +527,10 @@ impl KubeHuman {
                     cx.listener(|this, _, _, cx| this.set_node_sort(Some(SortBy::Memory), cx)),
                 ),
             )
-            .children(self.metrics_problem(&ResType::node_metrics()).map(|_| {
-                div()
-                    .text_size(px(11.))
-                    .text_color(t.warn)
-                    .child("no metrics")
-            }))
+            .children(
+                self.metrics_problem(&ResType::node_metrics())
+                    .map(|_| ui::warn_line(t, 11., "no metrics").items_center()),
+            )
             .into_any_element()
     }
 
@@ -631,14 +629,11 @@ impl KubeHuman {
             )
             .child(usage_header(t, 14.))
             .children(problem.map(|m| {
-                div()
+                ui::warn_line(t, 12., m)
                     .px(px(12.))
                     .py(px(8.))
                     .border_b_1()
                     .border_color(t.border)
-                    .text_size(px(12.))
-                    .text_color(t.warn)
-                    .child(m)
             }))
             .child(body)
             .child(
@@ -756,8 +751,14 @@ impl KubeHuman {
             .child(mem)
             .on_click(cx.listener(move |this, _, _, cx| {
                 // U4: a pod in a Node's detail opens in place; its Node's pods stay loaded.
-                this.open_object(ResType::pods(), key.clone(), cx);
-                this.ensure_visible(cx);
+                // R19: it's a link, so Back returns to the Node.
+                this.follow(
+                    crate::app::Place::Browse(crate::browse::BrowseOpen {
+                        res: ResType::pods(),
+                        key: key.clone(),
+                    }),
+                    cx,
+                );
             }))
             .into_any_element()
     }
@@ -886,8 +887,11 @@ fn sort_chips(current: SortBy, t: &Theme, cx: &mut Context<KubeHuman>) -> Div {
         )
 }
 
+/// A line under the usage bars; warnings get the alert icon.
 fn note_line(t: &Theme, colour: Rgba, text: String) -> AnyElement {
-    let _ = t;
+    if colour == t.warn {
+        return ui::warn_line(t, 12., text).py(px(4.)).into_any_element();
+    }
     div()
         .py(px(4.))
         .text_size(px(12.))

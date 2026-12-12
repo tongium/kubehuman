@@ -244,6 +244,9 @@ pub enum Icon {
     HardDrive,
     Chart,
     Download,
+    Back,
+    Forward,
+    Warn,
 }
 
 impl Icon {
@@ -268,8 +271,30 @@ impl Icon {
             Icon::HardDrive => "icons/hard-drive.svg",
             Icon::Chart => "icons/chart.svg",
             Icon::Download => "icons/download.svg",
+            Icon::Back => "icons/chevron-left.svg",
+            Icon::Forward => "icons/chevron-right.svg",
+            Icon::Warn => "icons/triangle-alert.svg",
         }
     }
+}
+
+/// A warning: the alert icon, then the message, in the warn colour.
+pub fn warn_line(t: &Theme, size: f32, message: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(6.))
+        .text_size(px(size))
+        .text_color(t.warn)
+        .child(
+            svg()
+                .path(Icon::Warn.path())
+                .flex_none()
+                .mt(px(size * 0.2))
+                .size(px(size + 1.))
+                .text_color(t.warn),
+        )
+        .child(div().flex_1().min_w(px(0.)).child(message))
 }
 
 /// A square icon-only button with a tooltip.

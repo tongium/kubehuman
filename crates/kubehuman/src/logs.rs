@@ -626,12 +626,9 @@ impl KubeHuman {
             .child(filter_row)
             .when_some(l.error.as_ref().filter(|_| !l.lines.is_empty()), |d, e| {
                 d.child(
-                    div()
+                    ui::warn_line(t, 12., e.message.clone())
                         .px(px(20.))
-                        .py(px(6.))
-                        .text_size(px(12.))
-                        .text_color(t.warn)
-                        .child(e.message.clone()),
+                        .py(px(6.)),
                 )
             })
             .child(div().flex().flex_col().flex_1().min_h(px(120.)).child(body))
@@ -720,7 +717,16 @@ fn log_row(
         .cursor_pointer()
         .when(selected, |d| d.bg(t.selected))
         .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
-        .child(div().flex_none().w(px(96.)).text_color(t.faint).child(time))
+        // Wide enough for `12-09 14:32:05`; never wraps into the next row.
+        .child(
+            div()
+                .flex_none()
+                .w(px(112.))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_color(t.faint)
+                .child(time),
+        )
         .child(div().flex_none().w(px(34.)).children(line.level.map(|lv| {
             let (fg, bg) = level_colours(t, lv);
             div()

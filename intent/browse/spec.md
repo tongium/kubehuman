@@ -24,6 +24,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   - StatefulSet → its Pods, by `ownerReferences`.
   - CronJob → its Jobs, by `ownerReferences`.
   - PersistentVolumeClaim → the Pods that mount it ([V3](../volumes/spec.md)).
+  - Service → the Pods its `spec.selector` matches, in its namespace. No selector (e.g. ExternalName) matches none.
 - **B4.** ConfigMaps and Secrets pages use the snapshot (R5–R8, R15). Secrets are never loaded through the browse path, so they can't appear unmasked in YAML.
 - **B5.** Custom resources: the list first shows installed types grouped by API group, from `customresourcedefinitions`. On 403 it falls back to API discovery. Picking a type lists its objects.
 
@@ -46,6 +47,8 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
 
   All kinds also show namespace, age, owner and labels.
 - **B10.** A Job's duration runs from `status.startTime` to `completionTime`, or, for a failed Job, to its Failed condition's `lastTransitionTime`. A Job still running shows the time so far, marked "running". Job rows under a CronJob show it too, worded so it can't be mistaken for the age beside it: `took 2m 10s · 3h`, or `running 1m 5s · 3h`.
+
+- **B11.** A Service's Summary has a **Selects** section: links to the Pods it selects (B3), with their status, and to the Deployments and StatefulSets that own them. A link opens that object in the detail pane and is part of the link history ([R19](../spec.md)). The object's kind loads if it isn't cached (B7).
 
 ### Loading
 - **B7.** A page's kinds load when it's first opened, and stay cached per context.

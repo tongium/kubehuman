@@ -21,7 +21,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 ### Menus
 - **K4.** The menu bar has:
   - **kubehuman:** About, Settings…, Services, Quit (unchanged).
-  - **Go:** every sidebar page (⌘1–⌘9, then ⌘0, in sidebar order), Search (⌘F), Switch Context (⌘K), Choose Namespaces (⇧⌘N), Refresh (⌘R), Cluster Info (⌘I, [cluster-info C1](../cluster-info/spec.md)).
+  - **Go:** every sidebar page (⌘1–⌘9, then ⌘0, in sidebar order), Search (⌘F), Switch Context (⌘K), Choose Namespaces (⇧⌘N), Refresh (⌘R), Cluster Info (⌘I, [cluster-info C1](../cluster-info/spec.md)), Back (⌘[) and Forward (⌘]) through detail links ([R19](../spec.md)).
   - **Help:** Keyboard Shortcuts (⌘/). macOS adds its menu search here, which finds and highlights any menu item.
 - **K5.** Keyboard Shortcuts opens a sheet listing every shortcut, grouped as in the menus plus the pane keys above. Esc or a click outside closes it.
 

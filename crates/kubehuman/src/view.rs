@@ -9,8 +9,8 @@ use gpui::{
 use kh_core::{Kind, Namespaces};
 
 use crate::app::{
-    CopySelection, Dismiss, KubeHuman, OpenContextPicker, OpenNamespacePicker, OpenSettings, Page,
-    Popover, Refresh, ShowSearch,
+    CopySelection, Dismiss, GoBack, GoForward, KubeHuman, OpenContextPicker, OpenNamespacePicker,
+    OpenSettings, Page, Popover, Refresh, ShowSearch,
 };
 use crate::keys::{
     FocusNext, FocusPrev, NavDown, NavEnter, NavLeft, NavRight, NavUp, PAGES, ShowClusterInfo,
@@ -57,6 +57,8 @@ impl Render for KubeHuman {
                 this.request_refresh(cx)
             }))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &GoBack, _, cx| this.step_link(true, cx)))
+            .on_action(cx.listener(|this, _: &GoForward, _, cx| this.step_link(false, cx)))
             // R17: clicking outside a value clears the selection; releasing ends a drag.
             .on_mouse_down(
                 MouseButton::Left,
@@ -287,6 +289,7 @@ impl KubeHuman {
             )
             .child(div().flex_1().min_w(px(PILL_GAP)))
             .child(self.render_search_field(t, cx))
+            .child(self.link_buttons(t, cx))
             .child(
                 ui::icon_button(t, "settings", ui::Icon::Settings, "Settings (⌘,)")
                     .occlude()
@@ -689,21 +692,20 @@ impl KubeHuman {
             if !s.no_access.is_empty() {
                 let n = s.no_access.len();
                 footer.push(
-                    div()
-                        .text_color(t.warn)
-                        .child(format!(
+                    ui::warn_line(
+                        t,
+                        11.,
+                        format!(
                             "No access in {n} namespace{}",
                             if n == 1 { "" } else { "s" }
-                        ))
-                        .into_any_element(),
+                        ),
+                    )
+                    .into_any_element(),
                 );
             }
             for w in st.warnings.iter().take(3) {
                 footer.push(
-                    div()
-                        .text_color(t.warn)
-                        .line_clamp(2)
-                        .child(format!("⚠ {}", w.message))
+                    ui::warn_line(t, 11., div().line_clamp(2).child(w.message.clone()))
                         .into_any_element(),
                 );
             }

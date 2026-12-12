@@ -248,10 +248,8 @@ impl KubeHuman {
                                 .bg(t.warn_soft)
                                 .text_size(px(12.))
                                 .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.warn)
-                                        .child("Secrets not loaded for all namespaces"),
+                                    ui::warn_line(t, 12., "Secrets not loaded for all namespaces")
+                                        .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .child(div().text_color(t.muted).child(
                                     "Reading every secret in the cluster uses memory and may \
@@ -276,14 +274,15 @@ impl KubeHuman {
                     })
                     .when(!no_access.is_empty(), |d| {
                         d.child(
-                            div()
-                                .px(px(14.))
-                                .py(px(8.))
-                                .text_size(px(11.))
-                                .text_color(t.warn)
-                                .border_b_1()
-                                .border_color(t.border)
-                                .child(format!("No access to {what} in: {}", no_access.join(", "))),
+                            ui::warn_line(
+                                t,
+                                11.,
+                                format!("No access to {what} in: {}", no_access.join(", ")),
+                            )
+                            .px(px(14.))
+                            .py(px(8.))
+                            .border_b_1()
+                            .border_color(t.border),
                         )
                     })
                     .child(list_body)
@@ -545,8 +544,32 @@ impl KubeHuman {
                         .when(skipped, |d| {
                             d.child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
                                     .text_color(t.warn)
-                                    .child("Secrets not loaded for all namespaces"),
+                                    .child(
+                                        gpui::svg()
+                                            .path(ui::Icon::Warn.path())
+                                            .flex_none()
+                                            .size(px(12.))
+                                            .text_color(t.warn),
+                                    )
+                                    .child("Secrets not loaded for all namespaces ·")
+                                    .child(
+                                        div()
+                                            .id("search-load-secrets")
+                                            .underline()
+                                            .cursor_pointer()
+                                            .child("Load")
+                                            .tooltip(ui::tip(
+                                                "Reads every secret in the cluster. \
+                                                 May trigger audit alerts.",
+                                            ))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.allow_all_secrets(cx)
+                                            })),
+                                    ),
                             )
                         }),
                 )
@@ -688,7 +711,7 @@ impl KubeHuman {
         match r.kind {
             Kind::Secret => {
                 let Some(s) = snap.secret(&r) else {
-                    return centered_note(t, "Not in snapshot", "Refresh to load it again.");
+                    return self.missing_detail(t, &r, cx);
                 };
                 meta.push(s.type_.clone());
                 meta.push(keys_label(s.data.len()));
@@ -753,7 +776,7 @@ impl KubeHuman {
             }
             Kind::ConfigMap => {
                 let Some(c) = snap.config_map(&r) else {
-                    return centered_note(t, "Not in snapshot", "Refresh to load it again.");
+                    return self.missing_detail(t, &r, cx);
                 };
                 meta.push(keys_label(c.data.len()));
                 if let Some(at) = c.created {
@@ -795,7 +818,7 @@ impl KubeHuman {
             }
             _ => {
                 let Some(w) = snap.workload(&r) else {
-                    return centered_note(t, "Not in snapshot", "Refresh to load it again.");
+                    return self.missing_detail(t, &r, cx);
                 };
                 meta.push(format!(
                     "{} env var{}",
@@ -840,7 +863,7 @@ impl KubeHuman {
                                     .hover(|s| s.underline())
                                     .child(format!("→ {text}"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_resource(tr.clone(), Some(key.clone()), cx)
+                                        this.follow_link(tr.clone(), Some(key.clone()), cx)
                                     }))
                                     .into_any_element(),
                                 None => ui::mono(text).text_color(t.muted).into_any_element(),
@@ -1137,6 +1160,118 @@ fn field_id(r: &ResourceRef, key: &str) -> String {
     format!("{}/{}/{}/{key}", r.kind.short(), r.namespace, r.name)
 }
 
+impl KubeHuman {
+    /// R19: a linked resource that isn't in the snapshot. Keeps Back, and says why.
+    fn missing_detail(&self, t: &Theme, r: &ResourceRef, cx: &mut Context<Self>) -> AnyElement {
+        let st = self.state();
+        let plural = format!("{}s", r.kind.label().to_lowercase());
+        let denied = st.is_some_and(|s| {
+            [r.namespace.as_str(), "*"].iter().any(|ns| {
+                s.snapshot
+                    .no_access
+                    .get(*ns)
+                    .is_some_and(|w| w.contains(plural.as_str()))
+            })
+        });
+        let skipped = r.kind == Kind::Secret && st.is_some_and(|s| s.secrets_skipped());
+        let (title, body) = if skipped {
+            (
+                "Secrets not loaded for all namespaces",
+                "Reading every secret in the cluster uses memory and may trigger audit alerts. \
+                 Pick namespaces, or load them all.",
+            )
+        } else if denied {
+            (
+                "No access",
+                "Your account can't list this kind in this namespace.",
+            )
+        } else if st.is_some_and(|s| s.loading) {
+            ("Loading…", "")
+        } else {
+            (
+                "Not found",
+                "It's referenced but doesn't exist, or it was deleted since the last refresh.",
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(20.))
+                    .pt(px(18.))
+                    .pb(px(14.))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(ui::kind_badge(t, r.kind))
+                    .child(
+                        div()
+                            .flex_shrink(1.)
+                            .min_w(px(0.))
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(r.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.muted)
+                            .child(r.namespace.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .justify_center()
+                    .child(div().flex().flex_col().child(centered_note(t, title, body)))
+                    .when(skipped, |d| {
+                        d.child(
+                            div().flex().justify_center().child(
+                                ui::button(
+                                    t,
+                                    "missing-load-secrets",
+                                    "Load all secrets",
+                                    ButtonKind::Secondary,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.allow_all_secrets(cx))),
+                            ),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// R19: Back and Forward in the top bar; each dims when it has nowhere to go.
+    pub(crate) fn link_buttons(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let button = |id: &'static str, icon, tip, back: bool, cx: &mut Context<Self>| {
+            let b = ui::icon_button(t, id, icon, tip).occlude();
+            if self.can_step_link(back) {
+                b.on_click(cx.listener(move |this, _, _, cx| this.step_link(back, cx)))
+            } else {
+                b.opacity(0.35).cursor_default()
+            }
+        };
+        div()
+            .flex()
+            .flex_none()
+            .child(button("link-back", ui::Icon::Back, "Back (⌘[)", true, cx))
+            .child(button(
+                "link-forward",
+                ui::Icon::Forward,
+                "Forward (⌘])",
+                false,
+                cx,
+            ))
+    }
+}
+
 /// Clickable chips for related resources.
 fn chips(t: &Theme, id: &'static str, refs: &[ResourceRef], cx: &mut Context<KubeHuman>) -> Div {
     div()
@@ -1161,7 +1296,7 @@ fn chips(t: &Theme, id: &'static str, refs: &[ResourceRef], cx: &mut Context<Kub
                 .child(div().text_color(t.faint).child(r.kind.short()))
                 .child(r.name.clone())
                 .on_click(
-                    cx.listener(move |this, _, _, cx| this.open_resource(target.clone(), None, cx)),
+                    cx.listener(move |this, _, _, cx| this.follow_link(target.clone(), None, cx)),
                 )
         }))
 }

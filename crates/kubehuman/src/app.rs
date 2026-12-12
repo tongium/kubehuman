@@ -36,6 +36,8 @@ actions!(
         About,
         OpenSettings,
         Dismiss,
+        GoBack,
+        GoForward,
         Quit
     ]
 );
@@ -96,6 +98,21 @@ impl Open {
             focus_key,
         }
     }
+}
+
+/// What a detail pane shows: a snapshot resource (and its focused key), or a listed object.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Place {
+    Store(ResourceRef, Option<String>),
+    Browse(BrowseOpen),
+}
+
+/// Detail panes reached by following links (R19), on one page.
+#[derive(Default)]
+pub struct LinkHistory {
+    pub page: Option<Page>,
+    pub back: Vec<Place>,
+    pub forward: Vec<Place>,
 }
 
 /// Everything known about one context. Cached in memory (R15).
@@ -182,6 +199,7 @@ pub struct KubeHuman {
     search_pending: bool,
     search_task: Option<Task<()>>,
     pub(crate) search_open: Option<Open>,
+    pub(crate) links: LinkHistory,
 
     // Pod logs (logs spec): in memory only, for the open Pod.
     pub(crate) logs: Option<crate::logs::LogView>,
@@ -312,6 +330,7 @@ impl KubeHuman {
             search_pending: false,
             search_task: None,
             search_open: None,
+            links: LinkHistory::default(),
             logs: None,
             log_filter,
             log_scroll: UniformListScrollHandle::new(),
@@ -389,6 +408,7 @@ impl KubeHuman {
         self.store_open = None;
         self.search_open = None;
         self.browse_open = None;
+        self.links = LinkHistory::default();
         self.expanded.clear();
         self.custom_type = None;
         self.context = Some(name.clone());
@@ -833,6 +853,7 @@ impl KubeHuman {
             self.store_open = None;
             self.search_open = None;
             self.browse_open = None;
+            self.links = LinkHistory::default();
             self.expanded.clear();
             self.custom_type = None;
             self.page = page;
@@ -860,7 +881,86 @@ impl KubeHuman {
         cx.notify();
     }
 
+    /// Opens a resource picked from a list: starts a new link history (R19).
     pub fn open_resource(&mut self, r: ResourceRef, key: Option<String>, cx: &mut Context<Self>) {
+        self.links = LinkHistory::default();
+        self.show_resource(r, key, cx);
+    }
+
+    /// R19: opens a resource linked from the detail, so Back returns here.
+    pub fn follow_link(&mut self, r: ResourceRef, key: Option<String>, cx: &mut Context<Self>) {
+        self.follow(Place::Store(r, key), cx);
+    }
+
+    /// R19, B11: follows a link to `to`, recording where the detail was.
+    pub(crate) fn follow(&mut self, to: Place, cx: &mut Context<Self>) {
+        if let Some(here) = self.here()
+            && !same_object(&here, &to)
+        {
+            if self.links.page != Some(self.page) {
+                self.links = LinkHistory {
+                    page: Some(self.page),
+                    ..Default::default()
+                };
+            }
+            self.links.back.push(here);
+            self.links.forward.clear();
+        }
+        self.go(to, cx);
+    }
+
+    /// What the detail pane shows now, if anything.
+    fn here(&self) -> Option<Place> {
+        let store = |o: &Option<Open>| {
+            o.as_ref()
+                .map(|o| Place::Store(o.resource.clone(), o.focus_key.clone()))
+        };
+        let browse = || self.browse_open.clone().map(Place::Browse);
+        match self.page {
+            Page::Secrets | Page::ConfigMaps => store(&self.store_open),
+            Page::Search => browse().or_else(|| store(&self.search_open)),
+            _ => browse(),
+        }
+    }
+
+    fn go(&mut self, to: Place, cx: &mut Context<Self>) {
+        match to {
+            Place::Store(r, key) => self.show_resource(r, key, cx),
+            Place::Browse(o) => {
+                self.search_open = None;
+                self.show_object(o.res, o.key, cx);
+                self.ensure_visible(cx);
+            }
+        }
+    }
+
+    /// Whether Back (or Forward, with `back` false) has somewhere to go (R19).
+    pub fn can_step_link(&self, back: bool) -> bool {
+        let stack = if back {
+            &self.links.back
+        } else {
+            &self.links.forward
+        };
+        self.links.page == Some(self.page) && self.here().is_some() && !stack.is_empty()
+    }
+
+    /// R19: Back or Forward through followed links. Values re-mask (R6).
+    pub fn step_link(&mut self, back: bool, cx: &mut Context<Self>) {
+        if !self.can_step_link(back) {
+            return;
+        }
+        let here = self.here();
+        let (from, to) = if back {
+            (&mut self.links.back, &mut self.links.forward)
+        } else {
+            (&mut self.links.forward, &mut self.links.back)
+        };
+        let Some(place) = from.pop() else { return };
+        to.extend(here);
+        self.go(place, cx);
+    }
+
+    fn show_resource(&mut self, r: ResourceRef, key: Option<String>, cx: &mut Context<Self>) {
         self.selection = None;
         if self.page == Page::Search {
             self.browse_open = None;
@@ -1121,6 +1221,15 @@ fn is_dns_label(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !s.starts_with('-')
         && !s.ends_with('-')
+}
+
+/// The same object, whatever key is focused.
+fn same_object(a: &Place, b: &Place) -> bool {
+    match (a, b) {
+        (Place::Store(x, _), Place::Store(y, _)) => x == y,
+        (Place::Browse(x), Place::Browse(y)) => x == y,
+        _ => false,
+    }
 }
 
 #[cfg(test)]

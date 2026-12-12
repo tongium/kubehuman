@@ -4,8 +4,8 @@
 use gpui::{Action, App, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
 
 use crate::app::{
-    About, CopySelection, Dismiss, OpenContextPicker, OpenNamespacePicker, OpenSettings, Page,
-    Quit, Refresh, ShowSearch,
+    About, CopySelection, Dismiss, GoBack, GoForward, OpenContextPicker, OpenNamespacePicker,
+    OpenSettings, Page, Quit, Refresh, ShowSearch,
 };
 use crate::ui::Icon;
 
@@ -170,7 +170,7 @@ struct Command {
     action: fn() -> Box<dyn Action>,
 }
 
-const GO: [Command; 5] = [
+const GO: [Command; 7] = [
     Command {
         label: "Search",
         keys: "cmd-f",
@@ -195,6 +195,16 @@ const GO: [Command; 5] = [
         label: "Cluster Info",
         keys: "cmd-i",
         action: || Box::new(ShowClusterInfo),
+    },
+    Command {
+        label: "Back",
+        keys: "cmd-[",
+        action: || Box::new(GoBack),
+    },
+    Command {
+        label: "Forward",
+        keys: "cmd-]",
+        action: || Box::new(GoForward),
     },
 ];
 

@@ -150,13 +150,22 @@ impl KubeHuman {
             Page::Search => self.browse_open.as_ref().map(|o| o.res.clone()),
             p => p.primary(),
         };
-        primary
+        let mut types: Vec<ResType> = primary
             .into_iter()
             .flat_map(|r| {
                 let child = r.child();
                 std::iter::once(r).chain(child)
             })
-            .collect()
+            .collect();
+        // B11: a workload reached by a link, of a kind this page doesn't list. Not Pods:
+        // linked Pods are a listed child, and a Node's pods load on their own (U4).
+        if let Some(o) = &self.browse_open
+            && o.res != ResType::pods()
+            && !types.contains(&o.res)
+        {
+            types.push(o.res.clone());
+        }
+        types
     }
 
     pub(crate) fn list_state(&self, r: &ResType) -> Option<&ListState> {
@@ -392,7 +401,13 @@ impl KubeHuman {
         cx.notify();
     }
 
+    /// Opens an object picked from a list: starts a new link history (R19).
     pub(crate) fn open_object(&mut self, res: ResType, key: String, cx: &mut Context<Self>) {
+        self.links = crate::app::LinkHistory::default();
+        self.show_object(res, key, cx);
+    }
+
+    pub(crate) fn show_object(&mut self, res: ResType, key: String, cx: &mut Context<Self>) {
         let open = BrowseOpen { res, key };
         if self.browse_open.as_ref() != Some(&open) {
             self.selection = None;
@@ -416,7 +431,7 @@ impl KubeHuman {
         self.ensure_visible(cx);
     }
 
-    /// IP4: the browse detail of an object opened from the Search page.
+    /// IP4, B11: the browse detail of an object opened from Search or a link, or why it isn't shown.
     pub(crate) fn render_search_object(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if let Some((_, obj)) = self.opened() {
             return self.render_browse_detail(t, &obj, cx);
@@ -511,10 +526,14 @@ impl KubeHuman {
             return Vec::new();
         };
         let q = self.list_filter.read(cx).text().trim().to_string();
-        let child = types.get(1);
+        let child = primary.child();
+        let child = child.as_ref().filter(|c| types.contains(c));
         let grouped = child
             .and_then(|c| self.list_state(c))
-            .map(|l| browse::group_children(&primary.kind, &l.items))
+            .map(|l| match primary.kind.as_str() {
+                "Service" => browse::group_selected(&list.items, &l.items),
+                kind => browse::group_children(kind, &l.items),
+            })
             .unwrap_or_default();
         let mut parents = list.items.clone();
         if self.page == Page::Volumes {
@@ -569,6 +588,8 @@ impl KubeHuman {
                 "Pick a custom resource type",
                 "Its objects are listed here once you pick one.",
             ),
+            // B11: a linked object whose kind is still loading, or gone.
+            None if self.browse_open.is_some() => self.render_search_object(t, cx),
             None => centered_note(
                 t,
                 "Select a resource",
@@ -685,12 +706,7 @@ impl KubeHuman {
             if let Some(e) = &l.update_failed {
                 notes.push(format!("Update failed: {}", e.message));
             }
-            notes.extend(
-                l.warnings
-                    .iter()
-                    .take(2)
-                    .map(|w| format!("⚠ {}", w.message)),
-            );
+            notes.extend(l.warnings.iter().take(2).map(|w| w.message.clone()));
         }
         // A child kind the user can't list (e.g. Pods) is worth saying once.
         if let Some(c) = types.get(1).and_then(|r| self.list_state(r))
@@ -755,15 +771,11 @@ impl KubeHuman {
                 )
             })
             .children(notes.into_iter().map(|n| {
-                div()
+                ui::warn_line(t, 11., div().line_clamp(2).child(n))
                     .px(px(14.))
                     .py(px(6.))
-                    .text_size(px(11.))
-                    .text_color(t.warn)
                     .border_b_1()
                     .border_color(t.border)
-                    .line_clamp(2)
-                    .child(n)
             }))
             .child(body)
             .child(footer(
@@ -828,7 +840,7 @@ impl KubeHuman {
         if row.expandable {
             meta.push(match (row.kids, row.res.kind.as_str()) {
                 (1, "CronJob") => "1 job".into(),
-                (0, "PersistentVolumeClaim") => "no pods".into(),
+                (0, "PersistentVolumeClaim" | "Service") => "no pods".into(),
                 (n, "CronJob") => format!("{n} jobs"),
                 (1, _) => "1 pod".into(),
                 (n, _) => format!("{n} pods"),
@@ -1292,7 +1304,122 @@ impl KubeHuman {
                     .into_any_element(),
             );
         }
+        if obj.kind == "Service" {
+            blocks.insert(1, self.selects_section(t, obj, cx));
+        }
         div().flex().flex_col().children(blocks).into_any_element()
+    }
+
+    /// B11: the Pods a Service selects and the workloads that own them, as links.
+    fn selects_section(&self, t: &Theme, svc: &RawObject, cx: &mut Context<Self>) -> AnyElement {
+        let pods_list = self.list_state(&ResType::pods());
+        let pods: Vec<Arc<RawObject>> = pods_list
+            .map(|l| {
+                let mut v: Vec<_> = l
+                    .items
+                    .iter()
+                    .filter(|p| browse::selects(svc, p))
+                    .cloned()
+                    .collect();
+                v.sort_by(|a, b| a.name.cmp(&b.name));
+                v
+            })
+            .unwrap_or_default();
+        let mut workloads: Vec<(ResType, String)> = Vec::new();
+        for p in &pods {
+            if let Some(w) = browse::pod_workload(p)
+                && !workloads.contains(&w)
+            {
+                workloads.push(w);
+            }
+        }
+        let has_selector = svc
+            .body
+            .pointer("/spec/selector")
+            .and_then(|v| v.as_object())
+            .is_some_and(|m| !m.is_empty());
+        let note = if !has_selector {
+            Some("No selector, so it selects no Pods.")
+        } else if pods.is_empty() {
+            Some(match pods_list {
+                Some(l) if !l.loaded => "Loading Pods…",
+                Some(l) if !l.no_access.is_empty() => "No access to Pods here.",
+                _ => "No Pods match the selector.",
+            })
+        } else {
+            None
+        };
+
+        let link = |id: (&'static str, usize), to: crate::app::Place| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.border_strong)
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.follow(to.clone(), cx)))
+        };
+        let open = |res: &ResType, key: &str| {
+            crate::app::Place::Browse(BrowseOpen {
+                res: res.clone(),
+                key: key.to_string(),
+            })
+        };
+        let workload_links = workloads.iter().enumerate().map(|(i, (res, key))| {
+            let name = key.rsplit('/').next().unwrap_or(key).to_string();
+            let short = if res.kind == "Deployment" {
+                "deploy"
+            } else {
+                "sts"
+            };
+            link(("selects-workload", i), open(res, key))
+                .child(div().text_color(t.faint).child(short))
+                .child(name)
+        });
+        let pod_links = pods.iter().enumerate().map(|(i, p)| {
+            let status = browse::row_status(p);
+            link(("selects-pod", i), open(&ResType::pods(), &p.key()))
+                .child(
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .flex_none()
+                        .bg(health_color(t, status.health)),
+                )
+                .child(p.name.clone())
+                .child(div().text_color(t.faint).child(status.text))
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(20.))
+            .py(px(12.))
+            .border_t_1()
+            .border_color(t.border)
+            .child(ui::label(t, "SELECTS"))
+            .children(note.map(|n| div().text_size(px(12.)).text_color(t.faint).child(n)))
+            .when(!workloads.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(workload_links),
+                )
+            })
+            .when(!pods.is_empty(), |d| {
+                d.child(div().flex().flex_wrap().gap(px(6.)).children(pod_links))
+            })
+            .into_any_element()
     }
 
     /// YAML is built once per object, not every frame.

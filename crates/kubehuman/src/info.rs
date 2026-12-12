@@ -72,9 +72,7 @@ impl KubeHuman {
         {
             None => faint("Loading…"),
             Some(Ok(v)) => text(format!("{} · {}", v.git_version, v.platform)),
-            Some(Err(e)) => div()
-                .text_color(t.warn)
-                .child(format!("{}: {}", e.kind.title(), e.message))
+            Some(Err(e)) => ui::warn_line(t, 12., format!("{}: {}", e.kind.title(), e.message))
                 .into_any_element(),
         };
 
