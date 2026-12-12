@@ -18,6 +18,8 @@ pub async fn run(handle: WindowHandle<KubeHuman>, cx: &mut AsyncApp) -> anyhow::
     };
     let exec = cx.background_executor().clone();
     let wait = |ms| exec.timer(Duration::from_millis(ms));
+    // The app starts on ConfigMaps; the keyboard steps below begin on Secrets.
+    handle.update(cx, |v, w, cx| v.show_page(Page::Secrets, w, cx))?;
     wait(2500).await;
     let shot = |name: &str, cx: &mut AsyncApp| -> anyhow::Result<()> {
         let img = handle.update(cx, |_, window, _| window.render_to_image())??;

@@ -50,12 +50,16 @@ pub enum Page {
     Deployments,
     StatefulSets,
     CronJobs,
+    /// Browse B1: Jobs no CronJob started.
+    Jobs,
     ConfigMaps,
     Secrets,
     Search,
     Services,
     /// Volumes V1.
     Volumes,
+    /// Browse B14: built-in kinds without a page of their own.
+    BuiltIn,
     CustomResources,
 }
 
@@ -312,7 +316,7 @@ impl KubeHuman {
             settings: Settings::load(),
             generation: 0,
             states: HashMap::new(),
-            page: Page::Secrets,
+            page: Page::ConfigMaps,
             list_seq: 0,
             browse_open: None,
             expanded: HashSet::new(),
@@ -326,7 +330,7 @@ impl KubeHuman {
             search_input,
             include_secret_values: false,
             search_in: SearchIn::All,
-            page_before_search: Page::Secrets,
+            page_before_search: Page::ConfigMaps,
             results: Arc::new(SearchResults::default()),
             results_for: String::new(),
             search_running: false,
@@ -508,18 +512,26 @@ impl KubeHuman {
         cx.notify();
     }
 
-    /// Something is loading for the visible page (snapshot or browse lists).
+    /// Something is loading: the snapshot, the visible page, or any built-in kind (B12).
     pub fn is_refreshing(&self) -> bool {
         self.state().is_some_and(|s| s.loading)
             || self
                 .browse_status()
                 .is_some_and(|b| b.updating || b.first_load.is_some())
+            || self.refresh_all_loading()
     }
 
-    /// The Refresh icon, ⌘R and auto-refresh: ignored while a refresh runs.
+    /// Auto-refresh: the visible page only. Ignored while a refresh runs.
     pub fn request_refresh(&mut self, cx: &mut Context<Self>) {
         if !self.is_refreshing() {
             self.refresh(cx);
+        }
+    }
+
+    /// The Refresh icon and ⌘R: every built-in kind (B12). Ignored while a refresh runs.
+    pub fn request_refresh_all(&mut self, cx: &mut Context<Self>) {
+        if !self.is_refreshing() {
+            self.refresh_all(cx);
         }
     }
 
@@ -859,12 +871,16 @@ impl KubeHuman {
             self.links = LinkHistory::default();
             self.expanded.clear();
             self.custom_type = None;
+            // Built-in and Custom resources share the type cursor and scroll.
+            self.type_cursor = None;
+            self.types_scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
             self.page = page;
             self.sync_open(cx);
             let placeholder = match page {
                 Page::Secrets => "Filter secrets",
                 Page::ConfigMaps => "Filter ConfigMaps",
-                Page::CustomResources => "Filter types",
+                Page::CustomResources | Page::BuiltIn => "Filter types",
                 Page::TopPods => "Filter pods",
                 Page::Volumes => "Filter volumes",
                 _ => "Filter by name",

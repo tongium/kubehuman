@@ -1,10 +1,12 @@
 //! Small building blocks so every screen shares one look.
 
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, HighlightStyle, SharedString,
-    Stateful, StyledText, Window, div, prelude::*, px, svg,
+    Animation, AnimationExt, AnyElement, AnyView, App, Context, Div, ElementId, FontWeight,
+    HighlightStyle, SharedString, Stateful, StyledText, Transformation, Window, div, percentage,
+    prelude::*, px, svg,
 };
 
 use crate::theme::{MONO, Theme};
@@ -282,6 +284,9 @@ pub enum Icon {
     SortDesc,
     Star,
     StarFilled,
+    Loader,
+    Job,
+    Box,
 }
 
 impl Icon {
@@ -316,8 +321,26 @@ impl Icon {
             Icon::SortDesc => "icons/arrow-down.svg",
             Icon::Star => "icons/star.svg",
             Icon::StarFilled => "icons/star-filled.svg",
+            Icon::Loader => "icons/loader.svg",
+            Icon::Job => "icons/circle-play.svg",
+            Icon::Box => "icons/box.svg",
         }
     }
+}
+
+/// A spinning arc: something is loading.
+pub fn spinner(id: impl Into<ElementId>, size: f32, color: gpui::Rgba) -> AnyElement {
+    svg()
+        .flex_none()
+        .path(Icon::Loader.path())
+        .size(px(size))
+        .text_color(color)
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(800)).repeat(),
+            |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
+        )
+        .into_any_element()
 }
 
 /// A warning: the alert icon, then the message, in the warn colour.

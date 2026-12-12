@@ -12,7 +12,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 | Pane | ↑ ↓ | ← → | Enter | Esc |
 |---|---|---|---|---|
 | Sidebar | Previous or next page or pinned type ([B5a](../browse/spec.md)), shown at once | — | Focus the list | — |
-| List (its filter field keeps focus, so typing filters) | Open the previous or next row, scrolled into view | Move the text cursor | Expand or collapse a parent row (B3); pick a type (Custom resources) | Clear the filter; if empty, close the detail |
+| List (its filter field keeps focus, so typing filters) | Open the previous or next row, scrolled into view | Move the text cursor | Expand or collapse a parent row (B3); pick a type (Built-in, Custom resources) | Clear the filter; if empty, close the detail |
 | Detail | Scroll | Previous or next tab | — | Focus the list |
 | Search field | Open the previous or next result | Move the text cursor | Focus the detail | Clear and go back (unchanged) |
 
@@ -21,7 +21,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 ### Menus
 - **K4.** The menu bar has:
   - **kubehuman:** About, Settings…, Services, Quit (unchanged).
-  - **Go:** every sidebar page (⌘1–⌘9, then ⌘0, in sidebar order), Search (⌘F), Switch Context (⌘K), Choose Namespaces (⇧⌘N), Refresh (⌘R), Cluster Info (⌘I, [cluster-info C1](../cluster-info/spec.md)), Back (⌘[) and Forward (⌘]) through detail links ([R19](../spec.md)).
+  - **Go:** every sidebar page (⌘1–⌘9, then ⌘0, in sidebar order, skipping Jobs ⇧⌘J and Built-in ⇧⌘B), Search (⌘F), Switch Context (⌘K), Choose Namespaces (⇧⌘N), Refresh (⌘R), Cluster Info (⌘I, [cluster-info C1](../cluster-info/spec.md)), Back (⌘[) and Forward (⌘]) through detail links ([R19](../spec.md)).
   - **Help:** Keyboard Shortcuts (⌘/). macOS adds its menu search here, which finds and highlights any menu item.
 - **K5.** Keyboard Shortcuts opens a sheet listing every shortcut, grouped as in the menus plus the pane keys above. Esc or a click outside closes it.
 

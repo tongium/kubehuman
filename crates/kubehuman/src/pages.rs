@@ -90,7 +90,15 @@ impl KubeHuman {
     ) -> impl IntoElement {
         let st = self.state();
         let count = self.store_items(kind, cx).len();
-        let loading = st.is_some_and(|s| s.loading && s.incoming.is_none());
+        // A refresh keeps the old list on screen; with nothing to keep (e.g. right
+        // after "Load all secrets") it's still loading, not empty.
+        let loading = st.is_some_and(|s| {
+            let none_yet = match kind {
+                Kind::Secret => s.snapshot.secrets.is_empty(),
+                _ => s.snapshot.config_maps.is_empty(),
+            };
+            s.loading && (s.incoming.is_none() || none_yet)
+        });
         let skipped = kind == Kind::Secret && st.is_some_and(|s| s.secrets_skipped());
         let what = if kind == Kind::Secret {
             "secrets"

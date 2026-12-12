@@ -84,19 +84,17 @@ impl KubeHuman {
         }
         match (self.pane(window, cx), key) {
             (Pane::Sidebar, NavKey::Up | NavKey::Down) => {
-                // The sidebar's order: each page, then (under Custom resources) its pins (B5a).
+                // The sidebar's order: each page, then (under a picker page) its pins (B5a).
                 let mut items: Vec<(Page, Option<ResType>)> = Vec::new();
                 for p in &PAGES {
                     items.push((p.page, None));
-                    if p.page == Page::CustomResources {
-                        items.extend(
-                            self.pinned_types()
-                                .iter()
-                                .map(|r| (Page::CustomResources, Some(r.clone()))),
-                        );
+                    if p.page.is_picker() {
+                        items.extend(self.pins_for(p.page).into_iter().map(|r| (p.page, Some(r))));
                     }
                 }
-                let here = (self.page == Page::CustomResources)
+                let here = self
+                    .page
+                    .is_picker()
                     .then(|| self.custom_type.clone())
                     .flatten()
                     .filter(|c| self.pinned_types().contains(c));
@@ -110,7 +108,7 @@ impl KubeHuman {
                 };
                 match items[next].clone() {
                     (_, Some(r)) => self.open_pinned(r, window, cx),
-                    (Page::CustomResources, None) if self.page == Page::CustomResources => {
+                    (page, None) if page.is_picker() && self.page == page => {
                         if self.custom_type.is_some() {
                             self.set_custom_type(None, cx);
                         }
@@ -183,24 +181,27 @@ impl KubeHuman {
     // ---------- the list (K2 table, K3) ----------
 
     fn custom_picking(&self) -> bool {
-        self.page == Page::CustomResources && self.custom_type.is_none()
+        self.page.is_picker() && self.custom_type.is_none()
     }
 
-    /// Installed custom types matching the filter, in the order the type list shows them.
+    /// The picker page's types matching the filter, in the order the type list shows them:
+    /// built-in kinds (B14) or installed custom types (B5).
     pub(crate) fn custom_type_rows(&self, cx: &App) -> Vec<ResType> {
         let q = self.list_filter.read(cx).text().trim().to_string();
-        match self.state().map(|s| &s.custom_types) {
-            Some(CustomTypes::Loaded(v, _)) => v
-                .iter()
-                .filter(|r| {
-                    q.is_empty()
-                        || kh_core::text::find_ci(&r.kind, &q).is_some()
-                        || kh_core::text::find_ci(&r.group, &q).is_some()
-                })
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        }
+        let all = match self.page {
+            Page::BuiltIn => ResType::builtin_catalog(),
+            _ => match self.state().map(|s| &s.custom_types) {
+                Some(CustomTypes::Loaded(v, _)) => v.clone(),
+                _ => Vec::new(),
+            },
+        };
+        all.into_iter()
+            .filter(|r| {
+                q.is_empty()
+                    || kh_core::text::find_ci(&r.kind, &q).is_some()
+                    || kh_core::text::find_ci(&r.group, &q).is_some()
+            })
+            .collect()
     }
 
     fn items(&self, cx: &App) -> Vec<Item> {
@@ -352,7 +353,7 @@ impl KubeHuman {
         self.selection = None;
         match self.page {
             Page::Secrets | Page::ConfigMaps => self.store_open = None,
-            Page::CustomResources if self.browse_open.is_none() && self.custom_type.is_some() => {
+            p if p.is_picker() && self.browse_open.is_none() && self.custom_type.is_some() => {
                 self.set_custom_type(None, cx);
                 return;
             }

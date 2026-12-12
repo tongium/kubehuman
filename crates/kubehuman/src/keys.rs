@@ -17,10 +17,12 @@ actions!(
         GoDeployments,
         GoStatefulSets,
         GoCronJobs,
+        GoJobs,
         GoConfigMaps,
         GoSecrets,
         GoServices,
         GoVolumes,
+        GoBuiltIn,
         GoCustomResources,
         ShowShortcuts,
         ShowClusterInfo,
@@ -49,7 +51,7 @@ pub struct PageEntry {
     action: fn() -> Box<dyn Action>,
 }
 
-pub const PAGES: [PageEntry; 10] = [
+pub const PAGES: [PageEntry; 12] = [
     page(
         Page::Nodes,
         "nav-nodes",
@@ -96,6 +98,15 @@ pub const PAGES: [PageEntry; 10] = [
         || Box::new(GoCronJobs),
     ),
     page(
+        Page::Jobs,
+        "nav-jobs",
+        Icon::Job,
+        "Jobs",
+        1,
+        "cmd-shift-j",
+        || Box::new(GoJobs),
+    ),
+    page(
         Page::ConfigMaps,
         "nav-cm",
         Icon::File,
@@ -130,6 +141,15 @@ pub const PAGES: [PageEntry; 10] = [
         4,
         "cmd-9",
         || Box::new(GoVolumes),
+    ),
+    page(
+        Page::BuiltIn,
+        "nav-builtin",
+        Icon::Box,
+        "Built-in",
+        OTHERS,
+        "cmd-shift-b",
+        || Box::new(GoBuiltIn),
     ),
     page(
         Page::CustomResources,

@@ -71,6 +71,102 @@ impl ResType {
         )
     }
 
+    /// B14: built-in kinds without a page of their own, for the Built-in type list.
+    /// Never Secrets (B4); kinds with a page (B1) aren't repeated.
+    pub fn builtin_catalog() -> Vec<ResType> {
+        let b = Self::builtin;
+        let mut v = vec![
+            b("", "v1", "Endpoints", "endpoints", true),
+            b("", "v1", "Event", "events", true),
+            b("", "v1", "LimitRange", "limitranges", true),
+            b("", "v1", "Namespace", "namespaces", false),
+            b("", "v1", "PersistentVolume", "persistentvolumes", false),
+            b("", "v1", "ResourceQuota", "resourcequotas", true),
+            b("", "v1", "ServiceAccount", "serviceaccounts", true),
+            b("apps", "v1", "DaemonSet", "daemonsets", true),
+            b("apps", "v1", "ReplicaSet", "replicasets", true),
+            b(
+                "autoscaling",
+                "v2",
+                "HorizontalPodAutoscaler",
+                "horizontalpodautoscalers",
+                true,
+            ),
+            b(
+                "discovery.k8s.io",
+                "v1",
+                "EndpointSlice",
+                "endpointslices",
+                true,
+            ),
+            b("networking.k8s.io", "v1", "Ingress", "ingresses", true),
+            b(
+                "networking.k8s.io",
+                "v1",
+                "IngressClass",
+                "ingressclasses",
+                false,
+            ),
+            b(
+                "networking.k8s.io",
+                "v1",
+                "NetworkPolicy",
+                "networkpolicies",
+                true,
+            ),
+            b(
+                "policy",
+                "v1",
+                "PodDisruptionBudget",
+                "poddisruptionbudgets",
+                true,
+            ),
+            b(
+                "rbac.authorization.k8s.io",
+                "v1",
+                "ClusterRole",
+                "clusterroles",
+                false,
+            ),
+            b(
+                "rbac.authorization.k8s.io",
+                "v1",
+                "ClusterRoleBinding",
+                "clusterrolebindings",
+                false,
+            ),
+            b("rbac.authorization.k8s.io", "v1", "Role", "roles", true),
+            b(
+                "rbac.authorization.k8s.io",
+                "v1",
+                "RoleBinding",
+                "rolebindings",
+                true,
+            ),
+            b(
+                "scheduling.k8s.io",
+                "v1",
+                "PriorityClass",
+                "priorityclasses",
+                false,
+            ),
+            b(
+                "storage.k8s.io",
+                "v1",
+                "StorageClass",
+                "storageclasses",
+                false,
+            ),
+        ];
+        v.sort_by(|a, b| (&a.group, &a.kind).cmp(&(&b.group, &b.kind)));
+        v
+    }
+
+    /// B14: listed on the Built-in page rather than Custom resources.
+    pub fn is_builtin_catalog(&self) -> bool {
+        Self::builtin_catalog().contains(self)
+    }
+
     pub fn api_version(&self) -> String {
         if self.group.is_empty() {
             self.version.clone()
@@ -89,6 +185,7 @@ impl ResType {
         match (self.group.as_str(), self.kind.as_str()) {
             ("apps", "Deployment") | ("apps", "StatefulSet") => Some(Self::pods()),
             ("batch", "CronJob") => Some(Self::jobs()),
+            ("batch", "Job") | ("apps", "DaemonSet") => Some(Self::pods()),
             ("", "PersistentVolumeClaim") | ("", "Service") => Some(Self::pods()),
             _ => None,
         }
@@ -240,6 +337,33 @@ pub fn group_children(
     out
 }
 
+/// B1: a Job that no CronJob started; the Jobs page lists only these.
+pub fn is_standalone_job(job: &RawObject) -> bool {
+    !job.owners.iter().any(|o| o.kind == "CronJob")
+}
+
+/// B15: labels that name a Node's pool, by provider.
+const NODE_POOL_LABELS: [&str; 9] = [
+    "cloud.google.com/gke-nodepool",
+    "eks.amazonaws.com/nodegroup",
+    "alpha.eksctl.io/nodegroup-name",
+    "karpenter.sh/nodepool",
+    "karpenter.sh/provisioner-name",
+    "kubernetes.azure.com/agentpool",
+    "agentpool",
+    "doks.digitalocean.com/node-pool",
+    "node-pool",
+];
+
+/// B15: the Node's pool, from the first known pool label it has.
+pub fn node_pool(node: &RawObject) -> Option<&str> {
+    NODE_POOL_LABELS
+        .iter()
+        .find_map(|k| node.labels.get(*k))
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+}
+
 /// B3: whether a Service's `spec.selector` matches `pod`. No selector matches nothing.
 pub fn selects(service: &RawObject, pod: &RawObject) -> bool {
     let Some(sel) = service
@@ -316,7 +440,7 @@ fn parent_name(parent_kind: &str, child: &RawObject) -> Option<String> {
                 .find_map(|o| o.name.strip_suffix(&format!("-{hash}")))
                 .map(String::from)
         }
-        "StatefulSet" | "CronJob" => child
+        "StatefulSet" | "CronJob" | "Job" | "DaemonSet" => child
             .owners
             .iter()
             .find(|o| o.kind == parent_kind)
@@ -377,6 +501,20 @@ pub fn row_status(o: &RawObject) -> Status {
             if desired == 0 {
                 status("Scaled to 0", Health::Neutral)
             } else if stuck || ready == 0 {
+                status(text, Health::Bad)
+            } else if ready < desired {
+                status(text, Health::Warn)
+            } else {
+                status(text, Health::Good)
+            }
+        }
+        "DaemonSet" => {
+            let desired = int_at(b, &["status", "desiredNumberScheduled"]).unwrap_or(0);
+            let ready = int_at(b, &["status", "numberReady"]).unwrap_or(0);
+            let text = format!("{ready}/{desired} ready");
+            if desired == 0 {
+                status("0 scheduled", Health::Neutral)
+            } else if ready == 0 {
                 status(text, Health::Bad)
             } else if ready < desired {
                 status(text, Health::Warn)
@@ -745,6 +883,7 @@ pub fn summary(o: &RawObject, now: i64) -> Summary {
                 .filter_map(|k| k.strip_prefix("node-role.kubernetes.io/"))
                 .collect();
             field("Roles", Some(roles.join(", ")));
+            field("Pool", node_pool(o).map(String::from));
             let info = |k: &str| s(&["status", "nodeInfo", k]);
             field("Version", info("kubeletVersion"));
             let addresses: Vec<String> = arr_at(b, &["status", "addresses"])
@@ -762,8 +901,21 @@ pub fn summary(o: &RawObject, now: i64) -> Summary {
             field("Kernel", info("kernelVersion"));
             field("Runtime", info("containerRuntimeVersion"));
             let res = |k: &str| {
-                let cap = |r: &str| s(&["status", "capacity", r]).unwrap_or_default();
-                let alloc = |r: &str| s(&["status", "allocatable", r]).unwrap_or_default();
+                // B15: memory in readable binary units (16393844Ki → 15.6 GiB).
+                let readable = |q: String| match k {
+                    "memory" => crate::usage::mem_bytes(&q).map_or(q, crate::usage::fmt_mem),
+                    _ => q,
+                };
+                let cap = |r: &str| {
+                    s(&["status", "capacity", r])
+                        .map(readable)
+                        .unwrap_or_default()
+                };
+                let alloc = |r: &str| {
+                    s(&["status", "allocatable", r])
+                        .map(readable)
+                        .unwrap_or_default()
+                };
                 (!cap(k).is_empty())
                     .then(|| format!("{} capacity · {} allocatable", cap(k), alloc(k)))
             };
@@ -1005,6 +1157,61 @@ mod tests {
         assert!(RawObject::from_json(json!({"metadata":{"name":"x"}}), "Secret", "v1").is_none());
         assert!(ResType::builtin("", "v1", "Secret", "secrets", true).is_secret());
         assert!(!ResType::pods().is_secret());
+    }
+
+    #[test]
+    fn builtin_catalog_is_unique_and_secret_free() {
+        let v = ResType::builtin_catalog();
+        assert!(v.iter().all(|r| !r.is_secret()));
+        let mut kinds: Vec<_> = v.iter().map(|r| (&r.group, &r.kind)).collect();
+        let n = kinds.len();
+        kinds.dedup();
+        assert_eq!(kinds.len(), n);
+        // Kinds with their own page (B1) aren't repeated.
+        for r in [ResType::jobs(), ResType::deployments(), ResType::pvcs()] {
+            assert!(!r.is_builtin_catalog());
+        }
+        assert!(v.iter().any(|r| r.kind == "DaemonSet"));
+    }
+
+    #[test]
+    fn standalone_jobs_and_owned_pods() {
+        let owned = |kind: &str, name: &str| {
+            json!({"metadata":{"name":"x","namespace":"ns",
+                "ownerReferences":[{"kind":kind,"name":name}]}})
+        };
+        let from_cron = obj(owned("CronJob", "nightly"), "Job");
+        let manual = obj(
+            json!({"metadata":{"name":"migrate","namespace":"ns"}}),
+            "Job",
+        );
+        assert!(!is_standalone_job(&from_cron));
+        assert!(is_standalone_job(&manual));
+
+        let pod = Arc::new(obj(owned("Job", "migrate"), "Pod"));
+        assert!(group_children("Job", std::slice::from_ref(&pod)).contains_key("ns/migrate"));
+        let pod = Arc::new(obj(owned("DaemonSet", "agent"), "Pod"));
+        assert!(group_children("DaemonSet", &[pod]).contains_key("ns/agent"));
+        assert_eq!(ResType::jobs().child(), Some(ResType::pods()));
+    }
+
+    #[test]
+    fn node_pool_and_readable_memory() {
+        let n = obj(
+            json!({"metadata":{"name":"n1","labels":{"cloud.google.com/gke-nodepool":"default-pool"}},
+                "status":{"capacity":{"memory":"16393844Ki"},"allocatable":{"memory":"14Gi"}}}),
+            "Node",
+        );
+        assert_eq!(node_pool(&n), Some("default-pool"));
+        let bare = obj(json!({"metadata":{"name":"n2"}}), "Node");
+        assert_eq!(node_pool(&bare), None);
+        let sum = summary(&n, 0);
+        let mem = sum
+            .fields
+            .iter()
+            .find(|(k, _)| k == "Memory")
+            .map(|(_, v)| v.as_str());
+        assert_eq!(mem, Some("15.6 GiB capacity · 14.0 GiB allocatable"));
     }
 
     #[test]

@@ -135,6 +135,7 @@ impl Page {
             Page::Deployments => Some(ResType::deployments()),
             Page::StatefulSets => Some(ResType::stateful_sets()),
             Page::CronJobs => Some(ResType::cron_jobs()),
+            Page::Jobs => Some(ResType::jobs()),
             Page::Services => Some(ResType::services()),
             Page::Volumes => Some(ResType::pvcs()),
             _ => None,
@@ -142,7 +143,12 @@ impl Page {
     }
 
     pub fn is_browse(self) -> bool {
-        self.primary().is_some() || self == Page::CustomResources
+        self.primary().is_some() || self.is_picker()
+    }
+
+    /// B5, B14: pages that list types first, and a picked type's objects after.
+    pub fn is_picker(self) -> bool {
+        matches!(self, Page::CustomResources | Page::BuiltIn)
     }
 }
 
@@ -152,7 +158,7 @@ impl KubeHuman {
     /// The kinds the visible page shows: its kind, then its child kind.
     pub(crate) fn visible_types(&self) -> Vec<ResType> {
         let primary = match self.page {
-            Page::CustomResources => self.custom_type.clone(),
+            p if p.is_picker() => self.custom_type.clone(),
             // IP4: an object opened from an IP hit.
             Page::Search => self.browse_open.as_ref().map(|o| o.res.clone()),
             p => p.primary(),
@@ -181,10 +187,11 @@ impl KubeHuman {
 
     /// B7: load the visible page's kinds unless they're cached.
     pub(crate) fn ensure_visible(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::CustomResources && self.custom_type.is_none() {
-            if self
-                .state()
-                .is_some_and(|s| matches!(s.custom_types, CustomTypes::NotLoaded))
+        if self.page.is_picker() && self.custom_type.is_none() {
+            if self.page == Page::CustomResources
+                && self
+                    .state()
+                    .is_some_and(|s| matches!(s.custom_types, CustomTypes::NotLoaded))
             {
                 self.load_custom_types(cx);
             }
@@ -207,6 +214,7 @@ impl KubeHuman {
         visible.extend(self.usage_types());
         // Usage U2: the open Node's pods reload too.
         self.reload_node_pods(cx);
+        // B14: the Built-in type list is fixed, so only Custom resources reloads its types.
         let picking = self.page == Page::CustomResources && self.custom_type.is_none();
         if let Some(st) = self.state_mut() {
             for (r, l) in st.lists.iter_mut() {
@@ -223,6 +231,77 @@ impl KubeHuman {
         }
         for r in visible {
             self.load_list(r, cx);
+        }
+    }
+
+    /// B12: every page's kind (not Built-in or Custom resources), with child kinds and metrics.
+    fn refresh_all_types() -> Vec<ResType> {
+        let mut out: Vec<ResType> = Vec::new();
+        let pages = [
+            Page::Nodes,
+            Page::Deployments,
+            Page::StatefulSets,
+            Page::CronJobs,
+            Page::Jobs,
+            Page::Services,
+            Page::Volumes,
+        ];
+        let extra = [
+            ResType::node_metrics(),
+            ResType::pods(),
+            ResType::pod_metrics(),
+        ];
+        let types = pages
+            .into_iter()
+            .filter_map(Page::primary)
+            .flat_map(|r| {
+                let child = r.child();
+                std::iter::once(r).chain(child)
+            })
+            .chain(extra);
+        for r in types {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        out
+    }
+
+    /// B12: reload the snapshot and the visible page first, then every other
+    /// built-in kind. Secrets still wait for R16's confirmation.
+    pub(crate) fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        for r in Self::refresh_all_types() {
+            if !self.list_state(&r).is_some_and(|l| l.loading) {
+                self.load_list(r, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// B12: any of Refresh's kinds is loading.
+    pub(crate) fn refresh_all_loading(&self) -> bool {
+        Self::refresh_all_types()
+            .iter()
+            .any(|r| self.list_state(r).is_some_and(|l| l.loading))
+    }
+
+    /// B13: the sidebar item's kinds are loading.
+    pub(crate) fn page_loading(&self, page: Page) -> bool {
+        let Some(st) = self.state() else {
+            return false;
+        };
+        let busy = |r: &ResType| self.list_state(r).is_some_and(|l| l.loading);
+        match page {
+            Page::ConfigMaps => st.loading,
+            Page::Secrets => st.loading && !st.secrets_skipped(),
+            Page::TopPods => busy(&ResType::pods()) || busy(&ResType::pod_metrics()),
+            Page::CustomResources => {
+                matches!(st.custom_types, CustomTypes::Loading { .. })
+                    || self.custom_type.as_ref().is_some_and(busy)
+            }
+            Page::BuiltIn => self.custom_type.as_ref().is_some_and(busy),
+            p => p.primary().as_ref().is_some_and(busy),
         }
     }
 
@@ -476,6 +555,30 @@ impl KubeHuman {
             .map_or(&[], |v| v.as_slice())
     }
 
+    /// B5a: the pins nested under one picker page.
+    pub(crate) fn pins_for(&self, page: Page) -> Vec<ResType> {
+        let builtin = page == Page::BuiltIn;
+        self.pinned_types()
+            .iter()
+            .filter(|r| r.is_builtin_catalog() == builtin)
+            .cloned()
+            .collect()
+    }
+
+    /// B1: the objects a page lists from a cached list. The Jobs page skips Jobs a
+    /// CronJob started; they show under their CronJob.
+    pub(crate) fn page_items(&self, page: Page, l: &ListState) -> Vec<Arc<RawObject>> {
+        if page == Page::Jobs {
+            l.items
+                .iter()
+                .filter(|j| browse::is_standalone_job(j))
+                .cloned()
+                .collect()
+        } else {
+            l.items.clone()
+        }
+    }
+
     /// B5a: pins a type to the sidebar, or unpins it.
     pub(crate) fn toggle_pin(&mut self, r: ResType, cx: &mut Context<Self>) {
         let Some(ctx) = self.context.clone() else {
@@ -496,7 +599,12 @@ impl KubeHuman {
 
     /// B5a: a pinned type's sidebar item opens its list.
     pub(crate) fn open_pinned(&mut self, r: ResType, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_page(Page::CustomResources, window, cx);
+        let page = if r.is_builtin_catalog() {
+            Page::BuiltIn
+        } else {
+            Page::CustomResources
+        };
+        self.show_page(page, window, cx);
         if self.custom_type.as_ref() != Some(&r) {
             self.set_custom_type(Some(r), cx);
         }
@@ -714,13 +822,15 @@ impl KubeHuman {
                 kind => browse::group_children(kind, &l.items),
             })
             .unwrap_or_default();
-        let mut parents = list.items.clone();
+        let mut parents = self.page_items(self.page, list);
         if self.page == Page::Volumes {
             self.sort_claims(&mut parents);
         }
         let mut rows = Vec::new();
         for p in &parents {
-            if !q.is_empty() && find_ci(&p.name, &q).is_none() {
+            // B15: on Nodes the filter also matches the pool.
+            let pool_hit = || browse::node_pool(p).is_some_and(|v| find_ci(v, &q).is_some());
+            if !q.is_empty() && find_ci(&p.name, &q).is_none() && !pool_hit() {
                 continue;
             }
             let key = p.key();
@@ -754,7 +864,7 @@ impl KubeHuman {
     // ---------- rendering ----------
 
     pub(crate) fn render_browse_page(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let picking = self.page == Page::CustomResources && self.custom_type.is_none();
+        let picking = self.page.is_picker() && self.custom_type.is_none();
         let list = if picking {
             self.render_type_list(t, cx)
         } else {
@@ -764,7 +874,11 @@ impl KubeHuman {
             Some((_, obj)) => self.render_browse_detail(t, &obj, cx),
             None if picking => centered_note(
                 t,
-                "Pick a custom resource type",
+                if self.page == Page::BuiltIn {
+                    "Pick a built-in type"
+                } else {
+                    "Pick a custom resource type"
+                },
                 "Its objects are listed here once you pick one.",
             ),
             // B11: a linked object whose kind is still loading, or gone.
@@ -821,7 +935,7 @@ impl KubeHuman {
         };
         let list = self.list_state(&primary);
         let rows = self.browse_rows(cx).len();
-        let parents = list.map_or(0, |l| l.items.len());
+        let parents = list.map_or(0, |l| self.page_items(self.page, l).len());
         let multi_ns = primary.namespaced
             && self
                 .state()
@@ -917,7 +1031,7 @@ impl KubeHuman {
                         .child(self.render_volume_header(t, cx)),
                 )
             })
-            .when(self.page == Page::CustomResources, |d| {
+            .when(self.page.is_picker(), |d| {
                 d.child(
                     div()
                         .id("crd-back")
@@ -1000,6 +1114,11 @@ impl KubeHuman {
                     .iter()
                     .filter_map(|p| b.pointer(p)?.as_str().map(String::from)),
             );
+        }
+        // B15: a Node's pool; its status sits under the name, beside the meta.
+        let status_below = row.obj.kind == "Node";
+        if let Some(pool) = status_below.then(|| browse::node_pool(&row.obj)).flatten() {
+            meta.push(pool.to_string());
         }
         if row.obj.kind == "Pod" {
             let ps = browse::pod_status(&row.obj);
@@ -1096,13 +1215,41 @@ impl KubeHuman {
                     )
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(t.faint)
-                            .child(meta.join(" · ")),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w(px(0.))
+                            .when(status_below && !status.text.is_empty(), |d| {
+                                // B15: a coloured dot; the full status shows on hover.
+                                d.child(
+                                    div()
+                                        .id(("row-status", i))
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(12.))
+                                        .tooltip(ui::tip_text(status.text.clone()))
+                                        .child(
+                                            div()
+                                                .size(px(8.))
+                                                .rounded_full()
+                                                .bg(health_color(t, status.health)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(t.faint)
+                                    .child(meta.join(" · ")),
+                            ),
                     ),
             )
-            .child(status_chip(t, &status))
+            .when(!status_below, |d| d.child(status_chip(t, &status)))
             // U3, V2: usage sits last so it lines up under the column titles.
             .when(row.obj.kind == "PersistentVolumeClaim", |d| {
                 d.child(self.claim_row_usage(t, &row.obj))
@@ -1129,7 +1276,14 @@ impl KubeHuman {
     /// B5: installed types, grouped by API group.
     fn render_type_list(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let q = self.list_filter.read(cx).text().trim().to_string();
-        let state = self.state().map(|s| &s.custom_types);
+        let builtin = self.page == Page::BuiltIn;
+        // B14: the Built-in list is fixed, so it's always "loaded".
+        let fixed = CustomTypes::Loaded(Vec::new(), TypesSource::Crds);
+        let state = if builtin {
+            Some(&fixed)
+        } else {
+            self.state().map(|s| &s.custom_types)
+        };
         let (types, source): (Vec<ResType>, Option<TypesSource>) = match state {
             Some(CustomTypes::Loaded(_, src)) => (self.custom_type_rows(cx), Some(*src)),
             _ => (Vec::new(), None),
@@ -1160,7 +1314,14 @@ impl KubeHuman {
                                 .px(px(14.))
                                 .pt(px(12.))
                                 .pb(px(4.))
-                                .child(ui::label(t, r.group.clone()))
+                                .child(ui::label(
+                                    t,
+                                    if r.group.is_empty() {
+                                        "core".to_string()
+                                    } else {
+                                        r.group.clone()
+                                    },
+                                ))
                                 .into_any_element(),
                         );
                     }
@@ -1394,9 +1555,13 @@ impl KubeHuman {
             DetailTab::Yaml => {
                 let (yaml, tokens) = self.yaml_for(obj);
                 let colours = ui::yaml_highlights(t, &tokens);
+                let copy = yaml.to_string();
+                // B6: the whole YAML copies in one click.
                 div()
+                    .relative()
                     .px(px(20.))
                     .py(px(14.))
+                    // The button comes last so it sits above the text and gets the cursor.
                     .child(self.selectable_styled(
                         t,
                         ("yaml", 0),
@@ -1407,6 +1572,20 @@ impl KubeHuman {
                         &colours,
                         cx,
                     ))
+                    .child(
+                        div()
+                            .id("copy-yaml-wrap")
+                            .absolute()
+                            .top(px(10.))
+                            .right(px(14.))
+                            .occlude()
+                            .child(
+                                ui::icon_button(t, "copy-yaml", ui::Icon::Copy, "Copy YAML")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_text("YAML".into(), copy.clone(), cx)
+                                    })),
+                            ),
+                    )
                     .into_any_element()
             }
         };

@@ -54,7 +54,7 @@ impl Render for KubeHuman {
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 // L6: ⌘R also reloads the open logs; auto-refresh doesn't.
                 this.reload_logs(cx);
-                this.request_refresh(cx)
+                this.request_refresh_all(cx)
             }))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.step_link(true, cx)))
@@ -98,6 +98,8 @@ impl Render for KubeHuman {
             .on_action(go::<crate::keys::GoDeployments>(Page::Deployments, cx))
             .on_action(go::<crate::keys::GoStatefulSets>(Page::StatefulSets, cx))
             .on_action(go::<crate::keys::GoCronJobs>(Page::CronJobs, cx))
+            .on_action(go::<crate::keys::GoJobs>(Page::Jobs, cx))
+            .on_action(go::<crate::keys::GoBuiltIn>(Page::BuiltIn, cx))
             .on_action(go::<crate::keys::GoConfigMaps>(Page::ConfigMaps, cx))
             .on_action(go::<crate::keys::GoSecrets>(Page::Secrets, cx))
             .on_action(go::<crate::keys::GoServices>(Page::Services, cx))
@@ -183,6 +185,7 @@ impl KubeHuman {
         };
         let status = |dot, text: &str, at, color| Status {
             dot,
+            busy: false,
             text: text.to_string(),
             at,
             color,
@@ -193,7 +196,10 @@ impl KubeHuman {
             Some(_) if browse.is_some() => {
                 let b = browse.as_ref().expect("checked");
                 if let Some(n) = b.first_load {
-                    status(t.warn, &format!("Loading… {n} objects"), None, t.muted)
+                    Status {
+                        busy: true,
+                        ..status(t.warn, &format!("Loading… {n} objects"), None, t.muted)
+                    }
                 } else if b.failed {
                     status(t.warn, "Update failed", at, t.warn)
                 } else {
@@ -204,7 +210,10 @@ impl KubeHuman {
                 let n = s.snapshot.secrets.len()
                     + s.snapshot.config_maps.len()
                     + s.snapshot.workloads.len();
-                status(t.warn, &format!("Loading… {n} objects"), None, t.muted)
+                Status {
+                    busy: true,
+                    ..status(t.warn, &format!("Loading… {n} objects"), None, t.muted)
+                }
             }
             Some(s) if s.refresh_failed.is_some() => status(t.warn, "Update failed", at, t.warn),
             Some(_) => status(t.success, "", at, t.muted),
@@ -399,13 +408,18 @@ impl KubeHuman {
     /// The Refresh icon spins while loading and ignores clicks until done.
     fn refresh_button(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if !self.is_refreshing() {
-            return ui::icon_button(t, "refresh", ui::Icon::Refresh, "Refresh (⌘R)")
-                .occlude()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.reload_logs(cx);
-                    this.request_refresh(cx)
-                }))
-                .into_any_element();
+            return ui::icon_button(
+                t,
+                "refresh",
+                ui::Icon::Refresh,
+                "Refresh all except custom resources (⌘R)",
+            )
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reload_logs(cx);
+                this.request_refresh_all(cx)
+            }))
+            .into_any_element();
         }
         div()
             .id("refresh-busy")
@@ -552,7 +566,13 @@ impl KubeHuman {
             .border_color(t.border)
             .text_size(px(11.))
             .text_color(t.muted)
-            .child(div().flex_none().size(px(6.)).rounded_full().bg(status.dot))
+            .map(|d| {
+                if status.busy {
+                    d.child(ui::spinner("status-spin", 11., status.dot))
+                } else {
+                    d.child(div().flex_none().size(px(6.)).rounded_full().bg(status.dot))
+                }
+            })
             .child(
                 div()
                     .flex()
@@ -626,6 +646,8 @@ impl KubeHuman {
                 Page::Secrets => self
                     .state()
                     .filter(|s| !s.secrets_skipped())
+                    // Still loading isn't "0 secrets" either.
+                    .filter(|s| !(s.loading && s.snapshot.secrets.is_empty()))
                     .map(|s| s.snapshot.secrets.len()),
                 Page::ConfigMaps => snap.map(|s| s.config_maps.len()),
                 p => p
@@ -638,18 +660,18 @@ impl KubeHuman {
                             && (!p.primary().is_some_and(|r| r.namespaced)
                                 || l.scope.as_ref() == scope)
                     })
-                    .map(|l| l.items.len()),
+                    .map(|l| self.page_items(p, l).len()),
             }
         };
         let pinned = self.pinned_types();
-        // B5a: an open pinned type takes the highlight from Custom resources.
-        let on_pin = self.page == Page::CustomResources
+        // B5a: an open pinned type takes the highlight from its picker page.
+        let on_pin = self.page.is_picker()
             && self
                 .custom_type
                 .as_ref()
                 .is_some_and(|c| pinned.contains(c));
         let item = |id: &'static str, icon: ui::Icon, label: &'static str, page: Page| {
-            let active = self.page == page && !(page == Page::CustomResources && on_pin);
+            let active = self.page == page && !(page.is_picker() && on_pin);
             let fg = if active { t.accent } else { t.muted };
             div()
                 .id(id)
@@ -673,7 +695,33 @@ impl KubeHuman {
                         .text_color(fg),
                 )
                 .child(div().flex_1().truncate().child(label))
-                .when_some(count(page), |d, n| {
+                // R16: secrets wait for "Load all secrets"; a warning in place of the count.
+                .when(
+                    page == Page::Secrets && self.state().is_some_and(|s| s.secrets_skipped()),
+                    |d| {
+                        d.child(
+                            div()
+                                .id("nav-secrets-skipped")
+                                .flex_none()
+                                .tooltip(ui::tip("Secrets not loaded for all namespaces"))
+                                .child(
+                                    gpui::svg()
+                                        .path(ui::Icon::Warn.path())
+                                        .size(px(12.))
+                                        .text_color(t.warn),
+                                ),
+                        )
+                    },
+                )
+                // B13: a spinner in place of the count while the kind loads.
+                .when(self.page_loading(page), |d| {
+                    d.child(ui::spinner(
+                        gpui::SharedString::from(format!("{id}-spin")),
+                        11.,
+                        if active { t.accent } else { t.faint },
+                    ))
+                })
+                .when_some(count(page).filter(|_| !self.page_loading(page)), |d, n| {
                     d.child(
                         div()
                             .flex_none()
@@ -738,14 +786,22 @@ impl KubeHuman {
                 }
             }
             nav_items.push(item(p.id, p.icon, p.label, p.page).into_any_element());
-            // B5a: pinned custom resource types, indented under their page.
-            if p.page == Page::CustomResources {
-                for (i, r) in pinned.iter().enumerate() {
+            // B5a: pinned types, indented under their picker page.
+            if p.page.is_picker() {
+                for (i, r) in self.pins_for(p.page).into_iter().enumerate() {
+                    let r = &r;
                     let active = on_pin && self.custom_type.as_ref() == Some(r);
                     let target = r.clone();
                     nav_items.push(
                         div()
-                            .id(("nav-pin", i))
+                            .id((
+                                if p.page == Page::BuiltIn {
+                                    "nav-pin-builtin"
+                                } else {
+                                    "nav-pin"
+                                },
+                                i,
+                            ))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -1420,6 +1476,8 @@ fn full_time(unix: i64) -> String {
 /// The bottom bar's status (R15).
 struct Status {
     dot: gpui::Rgba,
+    /// First load in progress: a spinner in place of the dot.
+    busy: bool,
     text: String,
     at: Option<i64>,
     color: gpui::Rgba,
@@ -1467,7 +1525,9 @@ fn ns_row(
         .when_some(tag, |d, tag| d.child(ui::badge(tag, t.warn, t.warn_soft)))
 }
 
+/// A "Loading…" title also gets a spinner above it.
 pub fn centered_note(t: &Theme, title: &str, body: &str) -> AnyElement {
+    let loading = title.starts_with("Loading");
     div()
         .flex()
         .flex_1()
@@ -1476,6 +1536,13 @@ pub fn centered_note(t: &Theme, title: &str, body: &str) -> AnyElement {
         .justify_center()
         .gap(px(6.))
         .p(px(24.))
+        .when(loading, |d| {
+            d.child(
+                div()
+                    .mb(px(4.))
+                    .child(ui::spinner("note-spin", 20., t.faint)),
+            )
+        })
         .child(
             div()
                 .text_size(px(14.))
