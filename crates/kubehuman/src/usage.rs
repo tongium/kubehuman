@@ -706,8 +706,10 @@ impl KubeHuman {
                 p.mem_over_request().then_some(t.warn)
             },
         );
+        let tip = format!("{}\n{}", p.name, sub.join(" · "));
         div()
             .id(id)
+            .tooltip(ui::tip_text(tip))
             .w_full()
             .flex()
             .items_center()

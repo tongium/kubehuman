@@ -1067,7 +1067,6 @@ impl KubeHuman {
                         div()
                             .flex_shrink(1.)
                             .min_w(px(0.))
-                            .truncate()
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.selectable_label(
@@ -1093,7 +1092,14 @@ impl KubeHuman {
                     .gap(px(10.))
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child(status_chip(t, &browse::row_status(obj)))
+                    .child({
+                        let status = browse::row_status(obj);
+                        let tip = status.text.clone();
+                        div()
+                            .id("detail-status")
+                            .when(!tip.is_empty(), |d| d.tooltip(ui::tip_text(tip)))
+                            .child(status_chip(t, &status))
+                    })
                     .children(obj.namespace.clone().map(|ns| {
                         let field = format!("ns/{}/{key}", obj.kind);
                         self.selectable_label(t, ("detail-ns", 0), field, ns, cx)
@@ -1230,7 +1236,6 @@ impl KubeHuman {
                     div()
                         .flex_none()
                         .w(px(150.))
-                        .truncate()
                         .text_size(px(12.))
                         .text_color(t.muted)
                         .child(this.selectable_label(

@@ -910,7 +910,6 @@ impl KubeHuman {
                         div()
                             .flex_shrink(1.)
                             .min_w(px(0.))
-                            .truncate()
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.selectable_label(
@@ -1332,7 +1331,6 @@ impl IntoElement for KeyRow {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
                             .font_family(MONO)
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
