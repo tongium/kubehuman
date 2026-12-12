@@ -29,7 +29,7 @@ brew install kubehuman
 ln -sf "$(brew --prefix kubehuman)/KubeHuman.app" ~/Applications/KubeHuman.app
 ```
 
-Builds from source, so it takes a few minutes. Needs the Xcode command-line tools (`xcode-select --install`). The last line adds the app to Launchpad and Spotlight.
+Downloads a prebuilt build on macOS 15 or later. Elsewhere it builds from source, which takes a few minutes and needs the Xcode command-line tools (`xcode-select --install`). The last line adds the app to Launchpad and Spotlight.
 
 Update with `brew upgrade kubehuman`. To build it yourself, see [CONTRIBUTING.md](./CONTRIBUTING.md).
 

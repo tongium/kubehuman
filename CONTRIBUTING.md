@@ -27,14 +27,11 @@ Install from source: `cargo build --release -p kubehuman`, then `scripts/bundle-
 `crates/kubehuman/assets/app-icon/`: `icon-1024.png` (set as the Dock icon at launch) and `AppIcon.icns` (used by the app bundle). Artwork generated with the grok CLI's `image_gen`, then masked to the macOS icon grid (824px tile on 1024px).
 
 ## Homebrew formula
-[`Formula/kubehuman.rb`](./Formula/kubehuman.rb) builds from source and installs the binary plus `KubeHuman.app`. This repo is its own tap.
+[`Formula/kubehuman.rb`](./Formula/kubehuman.rb) installs the binary plus `KubeHuman.app`, from a prebuilt bottle or from source. This repo is its own tap. Design: [Homebrew bottles](intent/homebrew-bottles/spec.md).
 
 To release a stable version:
 1. Bump `version` in the root `Cargo.toml`, commit, then tag and push: `git tag v0.1.0 && git push origin main v0.1.0`.
-2. Get the tarball checksum: `curl -sL https://github.com/tongium/kubehuman/archive/refs/tags/v0.1.0.tar.gz | shasum -a 256`.
-3. In the formula, add above `license`:
-   ```ruby
-   url "https://github.com/tongium/kubehuman/archive/refs/tags/v0.1.0.tar.gz"
-   sha256 "<checksum>"
-   ```
-4. Commit and push. Check with `brew audit --strict tongium/kubehuman/kubehuman`.
+2. The [Bottles workflow](.github/workflows/bottles.yml) builds bottles, attaches them to the GitHub Release and commits the updated formula to `main`. Pull afterwards.
+3. Check with `brew audit --strict tongium/kubehuman/kubehuman`.
+
+To bottle an existing tag, run the workflow by hand: `gh workflow run bottles.yml -f tag=v0.1.0`.

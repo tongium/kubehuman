@@ -1,0 +1,139 @@
+# Builds Homebrew bottles for a release tag and points the formula at them.
+# See intent/homebrew-bottles/spec.md.
+name: Bottles
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to bottle (e.g. v0.2.0)
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: bottles
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash -xeuo pipefail {0}
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  FORMULA: tongium/kubehuman/kubehuman
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+jobs:
+  bottle:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Tap the checkout
+        run: |
+          tap="$(brew --repository)/Library/Taps/tongium/homebrew-kubehuman"
+          rm -rf "$tap"
+          mkdir -p "$(dirname "$tap")"
+          ln -s "$GITHUB_WORKSPACE" "$tap"
+          brew trust --tap tongium/kubehuman
+
+      - name: Point the formula at the tag
+        run: scripts/formula-release.sh "$TAG"
+
+      - name: Build
+        run: brew install --build-bottle "$FORMULA"
+
+      - name: Bottle
+        run: |
+          mkdir bottles
+          cd bottles
+          brew bottle --json --no-rebuild --root-url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" "$FORMULA"
+
+      - name: Pour and test
+        run: |
+          brew uninstall --formula kubehuman
+          brew install bottles/*.bottle.tar.gz
+          brew test "$FORMULA"
+
+      - name: Rename to the download name
+        working-directory: bottles
+        run: |
+          for json in *.bottle.json; do
+            local_name=$(jq -r '.[].bottle.tags[].local_filename' "$json")
+            name=$(jq -r '.[].bottle.tags[].filename' "$json")
+            [ "$local_name" = "$name" ] || mv "$local_name" "$name"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bottles-${{ matrix.os }}
+          path: bottles/*
+          if-no-files-found: error
+
+  publish:
+    needs: bottle
+    if: ${{ !cancelled() }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Tap the checkout
+        run: |
+          tap="$(brew --repository)/Library/Taps/tongium/homebrew-kubehuman"
+          rm -rf "$tap"
+          mkdir -p "$(dirname "$tap")"
+          ln -s "$GITHUB_WORKSPACE" "$tap"
+          brew trust --tap tongium/kubehuman
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bottles-*
+          path: bottles
+          merge-multiple: true
+
+      - name: Check bottles
+        run: ls bottles/*.bottle.tar.gz bottles/*.bottle.json
+
+      - name: Upload to the release
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          gh release upload "$TAG" bottles/*.bottle.tar.gz --clobber
+
+      - name: Write the formula
+        run: |
+          scripts/formula-release.sh "$TAG"
+          brew bottle --merge --write --no-commit bottles/*.bottle.json
+          brew style Formula/kubehuman.rb
+
+      - name: Commit to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/kubehuman.rb
+          if git diff --cached --quiet; then
+            echo "Formula already up to date"
+            exit 0
+          fi
+          git commit -m "Formula: install $TAG with bottles"
+          git push origin HEAD:main

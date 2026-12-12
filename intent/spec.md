@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review.
 - search config;
 - filter by namespace.
 
-Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find by name](./name-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md).
+Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find by name](./name-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md), [Homebrew bottles](./homebrew-bottles/spec.md).
 
 ## Requirements
 
@@ -87,7 +87,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find b
 - **Distribution (R18):**
   - The app's name is **KubeHuman** (window, menu bar, About, bundle). The binary, crate, formula and settings folder stay `kubehuman`. `build.rs` embeds a minimal Info.plist in the binary, so a bare build (`cargo run`, `target/release/kubehuman`) is named KubeHuman too.
   - `scripts/bundle-macos.sh` wraps the binary in an ad-hoc signed `KubeHuman.app` (Info.plist plus `AppIcon.icns`).
-  - `Formula/kubehuman.rb`: a Homebrew formula that builds from source with `cargo install --locked` and installs the binary and the app. The repo is its own tap. Building from source avoids notarization, which a prebuilt app or cask would need.
+  - `Formula/kubehuman.rb`: a Homebrew formula that installs the binary and the app. The repo is its own tap. CI builds prebuilt bottles per release; without a matching bottle, brew builds from source with `cargo install --locked`. See [Homebrew bottles](./homebrew-bottles/spec.md).
 - **Persistence:** only a settings file (`~/Library/Application Support/kubehuman/settings.json`), holding the namespace filter per context, the auto-clear toggle, the auto-refresh interval, column widths, the close behavior and pinned custom resource types per context ([B5a](./browse/spec.md)). It never holds values. `tracing` logs never include values.
 - **Errors (R4):** exec-plugin failures show only the command name, exit status and stderr, never stdout (it carries the token).
 - **UI:** top bar (drag an empty part to move the window, and double-click it to zoom, and again to restore; drags in the search field select text; context name after its last `_`; the dropdown shows full context and cluster names, namespace scope, search field, Settings and Refresh icons); slim bottom bar (full context and cluster names, auto-refresh when on, load state, last-update time); sidebar (kinds by section, see [browse B1](./browse/spec.md)); list pane plus detail pane; column edges drag to resize (double-click resets), widths saved in settings. Warnings (no access, failed updates, secrets not loaded, missing metrics) show an alert icon before the message, in the warn colour. Panes and the Settings sheet show, when they overflow, a slim scrollbar (5px, inset from the edge) that can be dragged. App menu: About kubehuman (native panel with the version), Settings…, Services, Quit. App icon set at launch. Closing the window quits the app, or, with **Keep in Dock** set in Settings, leaves it running; clicking the Dock icon then opens a fresh window.
