@@ -1,8 +1,8 @@
 class Kubehuman < Formula
   desc "Read-only Kubernetes desktop viewer for humans"
   homepage "https://github.com/tongium/kubehuman"
-  url "https://github.com/tongium/kubehuman/archive/refs/tags/v0.1.6.tar.gz"
-  sha256 "c9d1fd69a0e210819bd1c177a6f92f15faa8138f1edbcf17e544487fb64d7b88"
+  url "https://github.com/tongium/kubehuman/archive/refs/tags/v0.1.7.tar.gz"
+  sha256 "98ac7330929a4c0b11ded86f598c670142d25fbd80f20231c9c43c6528a3b74b"
   license "Apache-2.0"
   head "https://github.com/tongium/kubehuman.git", branch: "main"
 
