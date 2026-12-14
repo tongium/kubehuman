@@ -1560,7 +1560,18 @@ impl IntoElement for KeyRow {
                     )
                     .children(self.actions),
             )
-            .child(div().flex().min_w(px(0.)).child(self.value))
+            // R17: long lines aren't wrapped or cut; the value scrolls sideways on its own.
+            // Restricted to the x axis so the wheel still scrolls the pane up and down.
+            .child(
+                div()
+                    .id("value")
+                    .flex()
+                    .min_w(px(0.))
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .whitespace_nowrap()
+                    .child(div().flex_none().child(self.value)),
+            )
     }
 }
 
