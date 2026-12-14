@@ -1,9 +1,9 @@
 //! Secrets page (R5–R8), Search page (R9–R12) and the shared detail pane.
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, FontWeight, HighlightStyle, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, StyledText, TextLayout, Window, div, prelude::*,
-    px, uniform_list,
+    AnyElement, Context, CursorStyle, DispatchPhase, Div, FontWeight, HighlightStyle, Hsla,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, StyledText, TextLayout,
+    Window, canvas, div, prelude::*, px, uniform_list,
 };
 use kh_core::search::describe_source;
 use kh_core::text::{age, find_ci, now_unix};
@@ -1048,7 +1048,7 @@ impl KubeHuman {
     /// R17: a value whose long lines aren't wrapped or cut. It scrolls sideways on its
     /// own, with a slim scrollbar below when it overflows. Restricted to the x axis so
     /// the wheel still scrolls the pane up and down.
-    fn value_strip(
+    pub(crate) fn value_strip(
         &self,
         t: &Theme,
         field: String,
@@ -1074,7 +1074,7 @@ impl KubeHuman {
             .whitespace_nowrap()
             .child(div().flex_none().child(value));
         let id = gpui::SharedString::from(format!("sb-value-{field}"));
-        self.scrollbars(t, id, &handle, strip, cx)
+        self.scrollbars_in(t, id, &handle, strip, Some(&self.detail_scroll), cx)
             .mb(px(-9.))
             .into_any_element()
     }
@@ -1162,7 +1162,10 @@ impl KubeHuman {
         let down_layout = styled.layout().clone();
         let move_layout = down_layout.clone();
         let move_field = field.clone();
-        let move_text = text.clone();
+        let dragging = self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.dragging && s.field == field && s.text.as_str() == text);
         let key = key.to_string();
         div()
             .id(id)
@@ -1198,25 +1201,106 @@ impl KubeHuman {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                let Some(sel) = this.selection.as_mut() else {
-                    return;
-                };
-                if !sel.dragging
-                    || sel.field != move_field
-                    || sel.text.as_str() != move_text
-                    || ev.pressed_button != Some(MouseButton::Left)
-                {
-                    return;
-                }
-                let ix = text_index(&move_layout, ev.position, &sel.text);
-                if ix != sel.head {
-                    sel.head = ix;
-                    cx.notify();
-                }
-            }))
+            // While this text is being drag-selected, follow the mouse anywhere in the
+            // window. In a value strip, scroll it (and the pane) when the mouse nears an edge.
+            .when(dragging, |d| {
+                let strip = self.value_scroll.borrow().get(&move_field).cloned();
+                let pane = self.detail_scroll.clone();
+                let view = cx.entity().downgrade();
+                d.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            // Ends the drag even when released outside the window.
+                            let up = view.clone();
+                            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Bubble {
+                                    let _ = up.update(cx, |this, _| {
+                                        if let Some(s) = this.selection.as_mut() {
+                                            s.dragging = false;
+                                        }
+                                    });
+                                }
+                            });
+                            let (strip, pane) = (strip.clone(), pane.clone());
+                            let (layout, view) = (move_layout.clone(), view.clone());
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                if phase != DispatchPhase::Bubble
+                                    || ev.pressed_button != Some(MouseButton::Left)
+                                {
+                                    return;
+                                }
+                                let mut scrolled = false;
+                                if let Some(strip) = &strip {
+                                    scrolled |= edge_scroll(strip, ev.position, false);
+                                    scrolled |= edge_scroll(&pane, ev.position, true);
+                                }
+                                let _ = view.update(cx, |this, cx| {
+                                    let Some(sel) = this.selection.as_mut() else {
+                                        return;
+                                    };
+                                    if !sel.dragging {
+                                        return;
+                                    }
+                                    let ix = text_index(&layout, ev.position, &sel.text);
+                                    if ix != sel.head || scrolled {
+                                        sel.head = ix;
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .child(styled)
     }
+}
+
+/// R17: drag-selecting near or past an edge of a scroll area scrolls it that way,
+/// faster the further out the mouse is. Returns whether it moved.
+fn edge_scroll(h: &gpui::ScrollHandle, at: gpui::Point<gpui::Pixels>, vertical: bool) -> bool {
+    const MARGIN: f32 = 16.;
+    const MAX_STEP: f32 = 48.;
+    let b = h.bounds();
+    let (pos, lo, len, max, off) = if vertical {
+        (
+            at.y,
+            b.origin.y,
+            b.size.height,
+            h.max_offset().y,
+            h.offset().y,
+        )
+    } else {
+        (
+            at.x,
+            b.origin.x,
+            b.size.width,
+            h.max_offset().x,
+            h.offset().x,
+        )
+    };
+    let (pos, lo, hi) = (f32::from(pos), f32::from(lo), f32::from(lo + len));
+    let step = if pos > hi - MARGIN {
+        -(pos - (hi - MARGIN)).min(MAX_STEP)
+    } else if pos < lo + MARGIN {
+        (lo + MARGIN - pos).min(MAX_STEP)
+    } else {
+        return false;
+    };
+    let next = (f32::from(off) + step).clamp(-f32::from(max), 0.);
+    if next == f32::from(off) {
+        return false;
+    }
+    let cur = h.offset();
+    h.set_offset(if vertical {
+        gpui::point(cur.x, gpui::px(next))
+    } else {
+        gpui::point(gpui::px(next), cur.y)
+    });
+    true
 }
 
 /// Byte offset under the pointer, clamped to a char boundary.

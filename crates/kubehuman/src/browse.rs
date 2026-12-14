@@ -1562,16 +1562,22 @@ impl KubeHuman {
                     .px(px(20.))
                     .py(px(14.))
                     // The button comes last so it sits above the text and gets the cursor.
-                    .child(self.selectable_styled(
-                        t,
-                        ("yaml", 0),
-                        format!("yaml/{}/{key}", obj.kind),
-                        "YAML",
-                        yaml.to_string(),
-                        false,
-                        &colours,
-                        cx,
-                    ))
+                    // R17: long lines scroll sideways, like ConfigMap values.
+                    .child({
+                        let field = format!("yaml/{}/{key}", obj.kind);
+                        self.value_scroll.borrow_mut().retain(|k, _| *k == field);
+                        let text = self.selectable_styled(
+                            t,
+                            ("yaml", 0),
+                            field.clone(),
+                            "YAML",
+                            yaml.to_string(),
+                            false,
+                            &colours,
+                            cx,
+                        );
+                        self.value_strip(t, field, text, cx)
+                    })
                     .child(
                         div()
                             .id("copy-yaml-wrap")

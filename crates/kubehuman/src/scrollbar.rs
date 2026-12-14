@@ -52,6 +52,21 @@ impl KubeHuman {
         content: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.scrollbars_in(t, id, handle, content, None, cx)
+    }
+
+    /// [`Self::scrollbars`] for an area inside a scrolled pane (`viewport`): while the
+    /// area runs past the pane's bottom, its horizontal bar sits on that edge instead.
+    pub(crate) fn scrollbars_in(
+        &self,
+        t: &Theme,
+        id: impl Into<SharedString>,
+        handle: &ScrollHandle,
+        content: impl IntoElement,
+        viewport: Option<&ScrollHandle>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let viewport = viewport.cloned();
         let id: SharedString = id.into();
         let held = |vertical: bool| {
             self.thumb_drag
@@ -81,6 +96,15 @@ impl KubeHuman {
                         let (len, pos, per_px) =
                             thumb(f32::from(view), f32::from(m), f32::from(o))?;
                         let o = bounds.origin;
+                        let mut bottom = o.y + bounds.size.height;
+                        if !vertical && let Some(vp) = &viewport {
+                            let vb = vp.bounds();
+                            let edge = vb.origin.y + vb.size.height;
+                            if o.y >= edge {
+                                return None;
+                            }
+                            bottom = bottom.min(edge);
+                        }
                         let rect = if vertical {
                             Bounds::new(
                                 point(o.x + bounds.size.width - px(WIDTH + INSET), o.y + px(pos)),
@@ -88,7 +112,7 @@ impl KubeHuman {
                             )
                         } else {
                             Bounds::new(
-                                point(o.x + px(pos), o.y + bounds.size.height - px(WIDTH + INSET)),
+                                point(o.x + px(pos), bottom - px(WIDTH + INSET)),
                                 size(px(len), px(WIDTH)),
                             )
                         };
