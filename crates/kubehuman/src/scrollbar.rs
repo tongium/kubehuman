@@ -3,7 +3,8 @@
 
 use gpui::{
     Bounds, Context, DispatchPhase, Div, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollHandle, canvas, div, fill, point, prelude::*, px, size,
+    MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, canvas, div, fill, point, prelude::*,
+    px, size,
 };
 
 use crate::app::KubeHuman;
@@ -20,7 +21,7 @@ const MIN_THUMB: f32 = 24.;
 
 /// A thumb being dragged: where it started and how far the content moves per pixel.
 pub struct ThumbDrag {
-    id: &'static str,
+    id: SharedString,
     handle: ScrollHandle,
     vertical: bool,
     from: f32,
@@ -46,11 +47,12 @@ impl KubeHuman {
     pub(crate) fn scrollbars(
         &self,
         t: &Theme,
-        id: &'static str,
+        id: impl Into<SharedString>,
         handle: &ScrollHandle,
         content: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> Div {
+        let id: SharedString = id.into();
         let held = |vertical: bool| {
             self.thumb_drag
                 .as_ref()
@@ -130,6 +132,7 @@ impl KubeHuman {
                     let target = rect.dilate(px(3.));
                     let view = view.clone();
                     let handle = handle.clone();
+                    let id = id.clone();
                     window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
                         if phase != DispatchPhase::Bubble
                             || ev.button != MouseButton::Left
@@ -140,7 +143,7 @@ impl KubeHuman {
                         cx.stop_propagation();
                         let at = |p: Point<Pixels>| f32::from(if vertical { p.y } else { p.x });
                         let drag = ThumbDrag {
-                            id,
+                            id: id.clone(),
                             handle: handle.clone(),
                             vertical,
                             from: at(ev.position),

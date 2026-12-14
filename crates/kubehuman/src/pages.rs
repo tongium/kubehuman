@@ -706,6 +706,11 @@ impl KubeHuman {
             return div().into_any_element();
         };
         let r = open.resource.clone();
+        // Value scroll handles belong to the open resource; drop the rest.
+        let prefix = field_id(&r, "");
+        self.value_scroll
+            .borrow_mut()
+            .retain(|k, _| k.starts_with(&prefix));
         let now = now_unix();
         let usage = snap.usage();
         let used_by = usage.used_by(&r).to_vec();
@@ -735,7 +740,7 @@ impl KubeHuman {
                         ui::badge(binary_label(value.len()), t.muted, t.hover).into_any_element()
                     } else if revealed {
                         let text = value.revealed_text();
-                        self.selectable(
+                        let v = self.selectable(
                             t,
                             ("val", i),
                             field_id(&r, key),
@@ -743,7 +748,8 @@ impl KubeHuman {
                             text.as_str().to_string(),
                             true,
                             cx,
-                        )
+                        );
+                        self.value_strip(t, field_id(&r, key), v, cx)
                     } else {
                         ui::mask(t).into_any_element()
                     };
@@ -795,8 +801,8 @@ impl KubeHuman {
                 for (i, (key, value)) in c.data.iter().enumerate() {
                     let focused = open.focus_key.as_deref() == Some(key.as_str());
                     let (value_el, copy): (AnyElement, Option<String>) = match value {
-                        ConfigValue::Text(s) => (
-                            self.selectable(
+                        ConfigValue::Text(s) => {
+                            let v = self.selectable(
                                 t,
                                 ("val", i),
                                 field_id(&r, key),
@@ -804,9 +810,12 @@ impl KubeHuman {
                                 s.clone(),
                                 false,
                                 cx,
-                            ),
-                            Some(s.clone()),
-                        ),
+                            );
+                            (
+                                self.value_strip(t, field_id(&r, key), v, cx),
+                                Some(s.clone()),
+                            )
+                        }
                         ConfigValue::Binary(n) => (
                             ui::badge(binary_label(*n), t.muted, t.hover).into_any_element(),
                             None,
@@ -852,15 +861,19 @@ impl KubeHuman {
                         _ => None,
                     };
                     let value_el: AnyElement = match &e.source {
-                        EnvSource::Literal(v) => self.selectable(
-                            t,
-                            ("val", i),
-                            field_id(&r, &format!("{}/{}", e.container, e.name)),
-                            &e.name,
-                            v.clone(),
-                            false,
-                            cx,
-                        ),
+                        EnvSource::Literal(v) => {
+                            let field = field_id(&r, &format!("{}/{}", e.container, e.name));
+                            let v = self.selectable(
+                                t,
+                                ("val", i),
+                                field.clone(),
+                                &e.name,
+                                v.clone(),
+                                false,
+                                cx,
+                            );
+                            self.value_strip(t, field, v, cx)
+                        }
                         other => {
                             let text = describe_source(other);
                             match target {
@@ -1032,6 +1045,40 @@ impl KubeHuman {
 }
 
 impl KubeHuman {
+    /// R17: a value whose long lines aren't wrapped or cut. It scrolls sideways on its
+    /// own, with a slim scrollbar below when it overflows. Restricted to the x axis so
+    /// the wheel still scrolls the pane up and down.
+    fn value_strip(
+        &self,
+        t: &Theme,
+        field: String,
+        value: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let handle = self
+            .value_scroll
+            .borrow_mut()
+            .entry(field.clone())
+            .or_default()
+            .clone();
+        let strip = div()
+            .id(gpui::SharedString::from(format!("value-{field}")))
+            .flex()
+            .min_w(px(0.))
+            // Room for the scrollbar under the last line, taken back below so rows
+            // keep their height: the bar sits in the row's bottom padding.
+            .pb(px(9.))
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&handle)
+            .whitespace_nowrap()
+            .child(div().flex_none().child(value));
+        let id = gpui::SharedString::from(format!("sb-value-{field}"));
+        self.scrollbars(t, id, &handle, strip, cx)
+            .mb(px(-9.))
+            .into_any_element()
+    }
+
     /// R17: a value whose text can be selected by dragging (double-click selects all) and copied with ⌘C.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn selectable(
@@ -1560,18 +1607,7 @@ impl IntoElement for KeyRow {
                     )
                     .children(self.actions),
             )
-            // R17: long lines aren't wrapped or cut; the value scrolls sideways on its own.
-            // Restricted to the x axis so the wheel still scrolls the pane up and down.
-            .child(
-                div()
-                    .id("value")
-                    .flex()
-                    .min_w(px(0.))
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .whitespace_nowrap()
-                    .child(div().flex_none().child(self.value)),
-            )
+            .child(div().flex().min_w(px(0.)).child(self.value))
     }
 }
 

@@ -226,6 +226,8 @@ pub struct KubeHuman {
     pub(crate) cron_timeline: crate::cron_timeline::CronTimeline,
 
     pub(crate) detail_scroll: ScrollHandle,
+    /// R17: sideways scroll of each value in the open detail, by field id.
+    pub(crate) value_scroll: RefCell<HashMap<String, ScrollHandle>>,
     pub(crate) nav_scroll: ScrollHandle,
     pub(crate) thumb_drag: Option<crate::scrollbar::ThumbDrag>,
     /// A press on the empty top bar: the next drag moves the window.
@@ -349,6 +351,7 @@ impl KubeHuman {
             volume_sort_used: true,
             cron_timeline: Default::default(),
             detail_scroll: ScrollHandle::new(),
+            value_scroll: RefCell::default(),
             nav_scroll: ScrollHandle::new(),
             thumb_drag: None,
             moving_window: false,
