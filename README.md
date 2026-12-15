@@ -17,7 +17,7 @@
 
 ## Why
 - **Fast.** A native Rust app. No Electron, no browser.
-- **Read-only.** Only reads from the API. Never touches your kubeconfig or current context.
+- **Read-only.** Only reads from the API. Never touches your kubeconfig or current context, but warns when `kubectl` is on a different one.
 - **Your access, nothing installed.** Uses your kubeconfig and its permissions.
 - **Secrets stay in memory.** Masked by default, never written to disk or logs.
 

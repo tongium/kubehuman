@@ -85,6 +85,31 @@ pub fn load_kubeconfig() -> Result<KubeConfigs, KhError> {
     })
 }
 
+/// kubectl-context K1/K3: `kubectl`'s current context, re-read from the same files as R1.
+/// `None` if unset or unreadable (K4). Reads only (R3).
+pub fn kubectl_context() -> Option<String> {
+    Kubeconfig::read()
+        .ok()?
+        .current_context
+        .filter(|c| !c.is_empty())
+}
+
+/// K2: the command that points `kubectl` at `context`, for the user to run.
+pub fn use_context_command(context: &str) -> String {
+    format!("kubectl config use-context {}", shell_quote(context))
+}
+
+fn shell_quote(s: &str) -> String {
+    let plain = !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:/@=+,".contains(c));
+    if plain {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
 /// What a fetch reports while it runs. Results stream in (R12).
 #[derive(Debug)]
 pub enum FetchEvent {
@@ -454,4 +479,29 @@ where
 
 fn send(tx: &Tx, ev: FetchEvent) -> bool {
     tx.unbounded_send(ev).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::use_context_command;
+
+    #[test]
+    fn use_context_command_quotes_when_needed() {
+        assert_eq!(
+            use_context_command("gke_proj_asia-southeast1_prod"),
+            "kubectl config use-context gke_proj_asia-southeast1_prod"
+        );
+        assert_eq!(
+            use_context_command("arn:aws:eks:us-east-1:1:cluster/prod"),
+            "kubectl config use-context arn:aws:eks:us-east-1:1:cluster/prod"
+        );
+        assert_eq!(
+            use_context_command("my ctx"),
+            "kubectl config use-context 'my ctx'"
+        );
+        assert_eq!(
+            use_context_command("it's"),
+            r"kubectl config use-context 'it'\''s'"
+        );
+    }
 }

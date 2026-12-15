@@ -176,6 +176,8 @@ pub struct KubeHuman {
     pub(crate) load_error: Option<KhError>,
     pub(crate) settings: Settings,
     pub(crate) context: Option<String>,
+    /// kubectl-context K1: `kubectl`'s current context, polled (K3).
+    pub(crate) kubectl_context: Option<String>,
     pub(crate) generation: u64,
     pub(crate) states: HashMap<String, CtxState>,
     pub(crate) page: Page,
@@ -255,6 +257,7 @@ pub struct KubeHuman {
     toast_seq: u64,
     fetch_task: Option<Task<()>>,
     _ticker: Task<()>,
+    _kubectl_watch: Task<()>,
     _subs: Vec<Subscription>,
 }
 
@@ -304,6 +307,26 @@ impl KubeHuman {
             }
         });
 
+        // kubectl-context K3: re-read kubectl's context off the UI thread.
+        let kubectl_watch = cx.spawn(async move |this, cx| {
+            loop {
+                let current = cx
+                    .background_executor()
+                    .spawn(async { kh_kube::kubectl_context() })
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.kubectl_context != current {
+                        this.kubectl_context = current;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+            }
+        });
+
         let (configs, load_error) = match kh_kube::load_kubeconfig() {
             Ok(c) => (Some(c), None),
             Err(e) => (None, Some(e)),
@@ -313,6 +336,7 @@ impl KubeHuman {
             focus: cx.focus_handle(),
             backend,
             context: None,
+            kubectl_context: None,
             configs,
             load_error,
             settings: Settings::load(),
@@ -372,6 +396,7 @@ impl KubeHuman {
             toast_seq: 0,
             fetch_task: None,
             _ticker: ticker,
+            _kubectl_watch: kubectl_watch,
             _subs: subs,
         };
         // R1: start on current-context.

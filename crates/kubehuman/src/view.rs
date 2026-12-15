@@ -545,6 +545,13 @@ impl KubeHuman {
         )
     }
 
+    /// kubectl-context K1/K4: (kubectl's context, ours) when they differ.
+    fn kubectl_mismatch(&self) -> Option<(String, String)> {
+        let ours = self.context.as_ref()?;
+        let kubectl = self.kubectl_context.as_ref()?;
+        (kubectl != ours).then(|| (kubectl.clone(), ours.clone()))
+    }
+
     /// A slim status bar: the full context and cluster names, load state, last update.
     fn render_bottombar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.status_line(t);
@@ -601,6 +608,37 @@ impl KubeHuman {
                         },
                     ),
             )
+            .when_some(self.kubectl_mismatch(), |d, (kubectl, ours)| {
+                d.child(
+                    div()
+                        .id("bottom-kubectl")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_color(t.warn)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .tooltip(ui::tip_text(format!(
+                            "kubectl is on another context. Click to copy:\n{}",
+                            kh_kube::use_context_command(&ours)
+                        )))
+                        .child(
+                            gpui::svg()
+                                .path(ui::Icon::Warn.path())
+                                .size(px(11.))
+                                .text_color(t.warn),
+                        )
+                        .child(format!("kubectl: {kubectl}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.copy_text(
+                                "kubectl command".into(),
+                                kh_kube::use_context_command(&ours),
+                                cx,
+                            )
+                        })),
+                )
+            })
             .when(self.settings.refresh_secs > 0, |d| {
                 d.child(div().flex_none().text_color(t.faint).child(format!(
                     "Auto {}",
