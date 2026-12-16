@@ -107,7 +107,7 @@ impl Backend {
     }
 }
 
-fn api_resource(r: &ResType) -> ApiResource {
+pub(crate) fn api_resource(r: &ResType) -> ApiResource {
     let gvk = GroupVersionKind::gvk(&r.group, &r.version, &r.kind);
     ApiResource::from_gvk_with_plural(&gvk, &r.plural)
 }

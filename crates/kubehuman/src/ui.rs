@@ -23,6 +23,10 @@ pub fn button(
     label: impl Into<SharedString>,
     kind: ButtonKind,
 ) -> Stateful<Div> {
+    button_base(t, id, kind).child(label.into())
+}
+
+fn button_base(t: &Theme, id: impl Into<ElementId>, kind: ButtonKind) -> Stateful<Div> {
     let (bg, fg, border, hover) = match kind {
         ButtonKind::Primary => (t.accent, t.accent_text, t.accent, t.accent),
         ButtonKind::Secondary => (t.raised, t.text, t.border_strong, t.hover),
@@ -51,6 +55,18 @@ pub fn button(
                 s.bg(hover)
             }
         })
+}
+
+/// A secondary [`button`] with an icon before its label.
+pub fn icon_label_button(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    icon: Icon,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    button_base(t, id, ButtonKind::Secondary)
+        .gap(px(6.))
+        .child(svg().path(icon.path()).size(px(13.)).text_color(t.text))
         .child(label.into())
 }
 
@@ -287,6 +303,16 @@ pub enum Icon {
     Loader,
     Job,
     Box,
+    /// Manage M8.
+    Pencil,
+    /// Manage M8b.
+    Trash,
+    /// Manage M13.
+    Play,
+    /// Manage M12.
+    Restart,
+    /// Logs L14.
+    Logs,
 }
 
 impl Icon {
@@ -324,6 +350,11 @@ impl Icon {
             Icon::Loader => "icons/loader.svg",
             Icon::Job => "icons/circle-play.svg",
             Icon::Box => "icons/box.svg",
+            Icon::Pencil => "icons/pencil.svg",
+            Icon::Trash => "icons/trash.svg",
+            Icon::Play => "icons/play.svg",
+            Icon::Restart => "icons/rotate-ccw.svg",
+            Icon::Logs => "icons/logs.svg",
         }
     }
 }

@@ -329,6 +329,7 @@ mod tests {
             namespace: "app".into(),
             name: "settings".into(),
             created: None,
+            resource_version: None,
             data: vec![
                 (
                     "DB_HOST".into(),
@@ -342,6 +343,7 @@ mod tests {
             name: "db".into(),
             type_: "Opaque".into(),
             created: None,
+            resource_version: None,
             data: vec![
                 (
                     "DB_PASSWORD".into(),

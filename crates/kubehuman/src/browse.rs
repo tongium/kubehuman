@@ -178,6 +178,15 @@ impl KubeHuman {
         {
             types.push(o.res.clone());
         }
+        // Logs L14: a Job's pods (e.g. a Job opened on the CronJobs page), and a Pod opened
+        // from it. Nodes and Top pods load their pods on their own.
+        if let Some(o) = &self.browse_open
+            && (o.res == ResType::jobs() || o.res == ResType::pods())
+            && !matches!(self.page, Page::Nodes | Page::TopPods)
+            && !types.contains(&ResType::pods())
+        {
+            types.push(ResType::pods());
+        }
         types
     }
 
@@ -315,7 +324,7 @@ impl KubeHuman {
         }
     }
 
-    fn load_list(&mut self, res: ResType, cx: &mut Context<Self>) {
+    pub(crate) fn load_list(&mut self, res: ResType, cx: &mut Context<Self>) {
         let (Some(ctx), Some(configs)) = (self.context.clone(), self.configs.clone()) else {
             return;
         };
@@ -628,6 +637,39 @@ impl KubeHuman {
         cx.notify();
     }
 
+    /// Logs L14: a Job with a pod left gets **View logs**, which opens that pod's logs.
+    fn job_logs_button(
+        &self,
+        t: &Theme,
+        obj: &RawObject,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if obj.kind != "Job" {
+            return None;
+        }
+        let pods = self.list_state(&ResType::pods())?;
+        let pod = browse::job_log_pod(obj, &pods.items)?;
+        let to = crate::app::Place::Browse(BrowseOpen {
+            res: ResType::pods(),
+            key: pod.key(),
+        });
+        Some(
+            div()
+                .flex_1()
+                .flex()
+                .justify_end()
+                .child(
+                    ui::icon_label_button(t, "job-logs", ui::Icon::Logs, "View logs")
+                        .tooltip(ui::tip_text(format!("Logs of {}", pod.name)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.follow(to.clone(), cx);
+                            this.set_detail_tab(DetailTab::Logs, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn set_detail_tab(&mut self, tab: DetailTab, cx: &mut Context<Self>) {
         self.detail_tab = tab;
         self.selection = None;
@@ -656,13 +698,20 @@ impl KubeHuman {
         }
         self.sync_node_pods(cx);
         self.sync_logs(cx);
+        // Manage: an editor closes once its object or tab is gone.
+        self.drop_stale_edit();
     }
 
     /// B6b: copyable kubectl commands for a Pod (exec, port-forward) or a Service
     /// (port-forward). Shown, never run.
     fn render_commands(&self, t: &Theme, obj: &RawObject, cx: &mut Context<Self>) -> AnyElement {
         use kh_core::commands;
-        let ctx = self.context.as_deref();
+        // Picking a context switches kubectl too (manage M10), so `--context` is only
+        // added while kubectl is on another one.
+        let ctx = self
+            .context
+            .as_deref()
+            .filter(|c| self.kubectl_context.as_deref() != Some(*c));
         let ns = obj.namespace.as_deref();
         let is_pod = obj.kind == "Pod";
         // (section, caption, command)
@@ -1450,7 +1499,20 @@ impl KubeHuman {
                                 this.copy_text("name".into(), name.clone(), cx)
                             }),
                         ),
-                    ),
+                    )
+                    // Logs L14.
+                    .children(self.job_logs_button(t, obj, cx))
+                    // Manage M12, M13 (Edit YAML is in the YAML tab).
+                    .children(self.browse_open.as_ref().and_then(|o| {
+                        self.header_actions(
+                            t,
+                            &o.res,
+                            obj.namespace.clone(),
+                            obj.name.clone(),
+                            false,
+                            cx,
+                        )
+                    })),
             )
             .child(
                 div()
@@ -1473,7 +1535,7 @@ impl KubeHuman {
                     }))
                     .children(obj.created.map(|c| {
                         let field = format!("age/{}/{key}", obj.kind);
-                        let text = format!("{} old", age(c, now));
+                        let text = age(c, now);
                         self.selectable_label(t, ("detail-age", 0), field, text, cx)
                     }))
                     .child(
@@ -1584,7 +1646,39 @@ impl KubeHuman {
                             .absolute()
                             .top(px(10.))
                             .right(px(14.))
+                            .flex()
+                            .gap(px(2.))
                             .occlude()
+                            // Manage M4: edit in a modal, for some kinds only.
+                            .children(
+                                self.browse_open
+                                    .as_ref()
+                                    .filter(|o| o.res.yaml_editable())
+                                    .map(|o| {
+                                        let (res, ns, name) = (
+                                            o.res.clone(),
+                                            obj.namespace.clone(),
+                                            obj.name.clone(),
+                                        );
+                                        ui::icon_button(
+                                            t,
+                                            "edit-yaml",
+                                            ui::Icon::Pencil,
+                                            "Edit YAML",
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, w, cx| {
+                                                this.start_yaml_edit(
+                                                    res.clone(),
+                                                    ns.clone(),
+                                                    name.clone(),
+                                                    w,
+                                                    cx,
+                                                )
+                                            }),
+                                        )
+                                    }),
+                            )
                             .child(
                                 ui::icon_button(t, "copy-yaml", ui::Icon::Copy, "Copy YAML")
                                     .on_click(cx.listener(move |this, _, _, cx| {

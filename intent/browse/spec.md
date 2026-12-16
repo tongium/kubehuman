@@ -1,6 +1,6 @@
 # Spec: browse resources
 
-From: [intent.md](./intent.md). Status: ready for product owner review. Extends [../spec.md](../spec.md); its hard rules and R1–R17 still apply.
+From: [intent.md](./intent.md). Status: ready for product owner review. Extends [../spec.md](../spec.md); its hard rules and R1–R17 still apply. Editing: [manage](../manage/spec.md).
 
 ## Requirements
 
@@ -35,7 +35,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   - **Tab style:** underline tabs on the header's bottom rule. The open one has full-colour text and an accent underline; the others are muted.
   - **Summary:** a readable view per kind (table below).
   - **Long text in the detail pane:** names, field labels and key names wrap. Fixed-height text (header status, Usage pod rows) shows the full text on hover.
-  - **YAML:** the full object, read-only, syntax-coloured and selectable (R17), with a copy button for the whole text. `metadata.managedFields` is dropped.
+  - **YAML:** the full object, syntax-coloured and selectable (R17), with a copy button for the whole text. `metadata.managedFields` is dropped. Deployments, StatefulSets, HPAs, Services and CronJobs can be edited in a modal, with a confirm before saving ([M4](../manage/spec.md)).
   - Pods add **Logs** ([L1](../logs/spec.md)); Nodes and Pods add **Usage** ([U4](../usage/spec.md)); Pods and Services add **Commands** (B6b).
 
   | Kind | Summary |
@@ -49,7 +49,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   | Custom | API version, conditions if any |
 
   All kinds also show namespace, age, owner and labels.
-- **B6b.** **Commands** lists kubectl commands to run in a terminal, each selectable with a copy button and shell-coloured (command, flags, values, ports). The app never runs them (read-only). Each has `--context <ctx>` and `-n <ns>`, shell-quoted when needed.
+- **B6b.** **Commands** lists kubectl commands to run in a terminal, each selectable with a copy button and shell-coloured (command, flags, values, ports). The app never runs them. Each has `-n <ns>`, shell-quoted when needed. `--context <ctx>` is left out, since picking a context also switches kubectl ([M10](../manage/spec.md)); it's added only while kubectl's current context differs from the app's ([kubectl-context](../kubectl-context/spec.md)).
 
   | Section | Shown for | One per | Command |
   |---|---|---|---|

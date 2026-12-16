@@ -11,6 +11,7 @@ use kh_core::value::binary_label;
 use kh_core::{ConfigValue, EnvSource, HitValue, Kind, ResourceRef, SearchIn};
 
 use crate::app::{KubeHuman, TextSelection};
+use crate::manage::Action;
 use crate::settings::Column;
 use crate::theme::{MONO, Theme};
 use crate::ui::{self, ButtonKind};
@@ -731,12 +732,15 @@ impl KubeHuman {
                 meta.push(s.type_.clone());
                 meta.push(keys_label(s.data.len()));
                 if let Some(c) = s.created {
-                    meta.push(format!("{} old", age(c, now)));
+                    meta.push(age(c, now));
                 }
                 for (i, (key, value)) in s.data.iter().enumerate() {
                     let revealed = open.revealed.contains(key);
                     let focused = open.focus_key.as_deref() == Some(key.as_str());
-                    let value_el: AnyElement = if value.is_binary() {
+                    let editing = self.editing_key(&r, Some(key));
+                    let value_el: AnyElement = if let Some(session) = editing {
+                        self.render_key_edit(t, session, cx)
+                    } else if value.is_binary() {
                         ui::badge(binary_label(value.len()), t.muted, t.hover).into_any_element()
                     } else if revealed {
                         let text = value.revealed_text();
@@ -754,9 +758,24 @@ impl KubeHuman {
                         ui::mask(t).into_any_element()
                     };
                     let (k1, k2, v) = (key.clone(), key.clone(), value.clone());
+                    let (er, ek) = (r.clone(), key.clone());
+                    let can_edit = !value.is_binary() && editing.is_none();
+                    let delete = Action::DeleteKey {
+                        r: r.clone(),
+                        key: key.clone(),
+                        binary: false,
+                    };
                     rows.push(
                         key_row(t, ("key", i), key_name(i, key, cx), focused, value_el)
                             .child_actions(vec![
+                                can_edit.then(|| {
+                                    ui::icon_button(t, ("edit", i), ui::Icon::Pencil, "Edit value")
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.start_key_edit(er.clone(), Some(ek.clone()), w, cx)
+                                        }))
+                                        .into_any_element()
+                                }),
+                                editing.is_none().then(|| delete_button(t, i, delete, cx)),
                                 (!value.is_binary()).then(|| {
                                     let (icon, tip) = if revealed {
                                         (ui::Icon::EyeOff, "Hide")
@@ -796,11 +815,15 @@ impl KubeHuman {
                 };
                 meta.push(keys_label(c.data.len()));
                 if let Some(at) = c.created {
-                    meta.push(format!("{} old", age(at, now)));
+                    meta.push(age(at, now));
                 }
                 for (i, (key, value)) in c.data.iter().enumerate() {
                     let focused = open.focus_key.as_deref() == Some(key.as_str());
+                    let editing = self.editing_key(&r, Some(key));
                     let (value_el, copy): (AnyElement, Option<String>) = match value {
+                        ConfigValue::Text(_) if editing.is_some() => {
+                            (self.render_key_edit(t, editing.expect("checked"), cx), None)
+                        }
                         ConfigValue::Text(s) => {
                             let v = self.selectable(
                                 t,
@@ -822,15 +845,34 @@ impl KubeHuman {
                         ),
                     };
                     let k = key.clone();
+                    let (er, ek) = (r.clone(), key.clone());
+                    let can_edit = matches!(value, ConfigValue::Text(_)) && editing.is_none();
+                    let delete = Action::DeleteKey {
+                        r: r.clone(),
+                        key: key.clone(),
+                        binary: matches!(value, ConfigValue::Binary(_)),
+                    };
                     rows.push(
                         key_row(t, ("key", i), key_name(i, key, cx), focused, value_el)
-                            .child_actions(vec![copy.map(|text| {
-                                ui::icon_button(t, ("copy", i), ui::Icon::Copy, "Copy value")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.copy_text(k.clone(), text.clone(), cx)
-                                    }))
-                                    .into_any_element()
-                            })])
+                            .child_actions(vec![
+                                // Manage M8.
+                                can_edit.then(|| {
+                                    ui::icon_button(t, ("edit", i), ui::Icon::Pencil, "Edit value")
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.start_key_edit(er.clone(), Some(ek.clone()), w, cx)
+                                        }))
+                                        .into_any_element()
+                                }),
+                                // Manage M8b.
+                                editing.is_none().then(|| delete_button(t, i, delete, cx)),
+                                copy.map(|text| {
+                                    ui::icon_button(t, ("copy", i), ui::Icon::Copy, "Copy value")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_text(k.clone(), text.clone(), cx)
+                                        }))
+                                        .into_any_element()
+                                }),
+                            ])
                             .into_any_element(),
                     );
                 }
@@ -845,7 +887,7 @@ impl KubeHuman {
                     if w.env.len() == 1 { "" } else { "s" }
                 ));
                 if let Some(at) = w.created {
-                    meta.push(format!("{} old", age(at, now)));
+                    meta.push(age(at, now));
                 }
                 for (i, e) in w.env.iter().enumerate() {
                     let focused = open.focus_key.as_deref() == Some(e.name.as_str());
@@ -935,6 +977,41 @@ impl KubeHuman {
                     .into_any_element(),
             );
         }
+        // Manage M8a: add a key to a ConfigMap or Secret, above the keys so it's seen.
+        if matches!(r.kind, Kind::Secret | Kind::ConfigMap) {
+            rows.insert(
+                0,
+                match self.editing_key(&r, None) {
+                    Some(session) => div()
+                        .px(px(20.))
+                        .py(px(12.))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(ui::label(t, "NEW KEY"))
+                        .child(self.render_key_edit(t, session, cx))
+                        .into_any_element(),
+                    None => {
+                        let ar = r.clone();
+                        div()
+                            .flex()
+                            .px(px(20.))
+                            .py(px(12.))
+                            .border_b_1()
+                            .border_color(t.border)
+                            .child(
+                                ui::button(t, "add-key", "+ Add key", ButtonKind::Secondary)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.start_key_edit(ar.clone(), None, w, cx)
+                                    })),
+                            )
+                            .into_any_element()
+                    }
+                },
+            );
+        }
 
         let name = r.name.clone();
         let header = div()
@@ -972,7 +1049,18 @@ impl KubeHuman {
                                 this.copy_text("name".into(), name.clone(), cx)
                             }),
                         ),
-                    ),
+                    )
+                    // Manage M4, M12, M13.
+                    .children(kh_core::browse::ResType::for_kind(r.kind).and_then(|res| {
+                        self.header_actions(
+                            t,
+                            &res,
+                            Some(r.namespace.clone()),
+                            r.name.clone(),
+                            true,
+                            cx,
+                        )
+                    })),
             )
             .child(
                 div()
@@ -1740,4 +1828,11 @@ pub(crate) fn object_rows(r: &kh_core::SearchResults) -> Vec<ObjectRow<'_>> {
         }
     }
     rows
+}
+
+/// Manage M8b: the trash action on a ConfigMap or Secret key.
+fn delete_button(t: &Theme, i: usize, action: Action, cx: &mut Context<KubeHuman>) -> AnyElement {
+    ui::icon_button(t, ("delete", i), ui::Icon::Trash, "Delete key")
+        .on_click(cx.listener(move |this, _, w, cx| this.start_action(action.clone(), w, cx)))
+        .into_any_element()
 }

@@ -33,6 +33,26 @@ impl ResType {
     pub fn nodes() -> Self {
         Self::builtin("", "v1", "Node", "nodes", false)
     }
+    /// Manage M4: ConfigMaps have no browse page, but their YAML can be edited.
+    pub fn config_maps() -> Self {
+        Self::builtin("", "v1", "ConfigMap", "configmaps", true)
+    }
+    pub fn daemon_sets() -> Self {
+        Self::builtin("apps", "v1", "DaemonSet", "daemonsets", true)
+    }
+    /// The type of a snapshot object. `None` for Secrets (B4).
+    pub fn for_kind(kind: crate::Kind) -> Option<Self> {
+        use crate::Kind as K;
+        Some(match kind {
+            K::Secret => return None,
+            K::ConfigMap => Self::config_maps(),
+            K::Deployment => Self::deployments(),
+            K::StatefulSet => Self::stateful_sets(),
+            K::DaemonSet => Self::daemon_sets(),
+            K::CronJob => Self::cron_jobs(),
+            K::Job => Self::jobs(),
+        })
+    }
     pub fn pods() -> Self {
         Self::builtin("", "v1", "Pod", "pods", true)
     }
@@ -173,6 +193,18 @@ impl ResType {
         } else {
             format!("{}/{}", self.group, self.version)
         }
+    }
+
+    /// Manage M4: the only kinds whose YAML can be edited.
+    pub fn yaml_editable(&self) -> bool {
+        matches!(
+            (self.group.as_str(), self.kind.as_str()),
+            ("apps", "Deployment")
+                | ("apps", "StatefulSet")
+                | ("autoscaling", "HorizontalPodAutoscaler")
+                | ("", "Service")
+                | ("batch", "CronJob")
+        )
     }
 
     /// B4: secrets only travel through the masked snapshot path.
@@ -317,6 +349,14 @@ pub fn children<'a>(
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// Logs L14: the Job pod whose logs to show: a running one first, else the newest.
+pub fn job_log_pod<'a>(job: &RawObject, pods: &'a [Arc<RawObject>]) -> Option<&'a Arc<RawObject>> {
+    children(job, pods).into_iter().max_by_key(|p| {
+        let running = str_at(&p.body, &["status", "phase"]) == Some("Running");
+        (running, p.created)
+    })
 }
 
 /// B3: children grouped by their parent's [`RawObject::key`], in one pass.
@@ -1142,6 +1182,37 @@ pub fn parse_time(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_some_kinds_edit_as_yaml() {
+        let yes: Vec<String> = ResType::builtin_catalog()
+            .into_iter()
+            .chain([
+                ResType::deployments(),
+                ResType::stateful_sets(),
+                ResType::cron_jobs(),
+                ResType::services(),
+                ResType::config_maps(),
+                ResType::jobs(),
+                ResType::pods(),
+                ResType::daemon_sets(),
+            ])
+            .filter(|r| r.yaml_editable())
+            .map(|r| r.kind)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        assert_eq!(
+            yes,
+            [
+                "CronJob",
+                "Deployment",
+                "HorizontalPodAutoscaler",
+                "Service",
+                "StatefulSet"
+            ]
+        );
+    }
     use serde_json::json;
 
     fn obj(v: Value, kind: &str) -> RawObject {
@@ -1244,6 +1315,26 @@ mod tests {
                 "ownerReferences":[{"kind":owner.0,"name":owner.1}]}}),
             "Pod",
         ))
+    }
+
+    #[test]
+    fn job_logs_prefer_running_then_newest() {
+        let job = obj(json!({"metadata":{"name":"j","namespace":"ns"}}), "Job");
+        let mk = |name: &str, phase: &str, created: &str| {
+            Arc::new(obj(
+                json!({"metadata":{"name":name,"namespace":"ns","creationTimestamp":created,
+                    "ownerReferences":[{"kind":"Job","name":"j"}]},"status":{"phase":phase}}),
+                "Pod",
+            ))
+        };
+        let mut pods = vec![
+            mk("old-failed", "Failed", "2026-12-01T00:00:00Z"),
+            mk("new-failed", "Failed", "2026-12-03T00:00:00Z"),
+        ];
+        assert_eq!(job_log_pod(&job, &pods).unwrap().name, "new-failed");
+        pods.push(mk("running", "Running", "2026-12-02T00:00:00Z"));
+        assert_eq!(job_log_pod(&job, &pods).unwrap().name, "running");
+        assert!(job_log_pod(&job, &pods[..0]).is_none());
     }
 
     #[test]

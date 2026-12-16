@@ -46,6 +46,7 @@ pub fn secret(mut s: Secret) -> SecretObj {
     data.sort_by(|a, b| a.0.cmp(&b.0));
     SecretObj {
         created: created(&s.metadata),
+        resource_version: s.metadata.resource_version.clone(),
         namespace,
         name,
         type_: s.type_.unwrap_or_else(|| "Opaque".into()),
@@ -70,6 +71,7 @@ pub fn config_map(c: ConfigMap) -> ConfigMapObj {
     data.sort_by(|a, b| a.0.cmp(&b.0));
     ConfigMapObj {
         created: created(&c.metadata),
+        resource_version: c.metadata.resource_version.clone(),
         namespace,
         name,
         data,

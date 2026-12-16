@@ -1,10 +1,13 @@
-//! Kubernetes client and data fetching for kubehuman. Read-only: `get`/`list` only.
+//! Kubernetes client and data fetching for kubehuman. Reads with `get`/`list`; writes only
+//! through [`manage`] and [`kubeconfig`], on an explicit user action.
 
 pub mod browse;
 mod convert;
 mod error;
 pub mod info;
+pub mod kubeconfig;
 pub mod logs;
+pub mod manage;
 pub mod shell;
 pub mod volumes;
 
@@ -38,7 +41,7 @@ pub struct ContextInfo {
     pub namespace: Option<String>,
 }
 
-/// The merged kubeconfig, held in memory only. Never written back (R3).
+/// The merged kubeconfig, held in memory. Written only through [`kubeconfig`] (R3, M10–M11).
 #[derive(Clone)]
 pub struct KubeConfigs {
     pub(crate) config: Arc<Kubeconfig>,

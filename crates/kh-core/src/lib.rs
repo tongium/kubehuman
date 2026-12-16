@@ -5,6 +5,7 @@ pub mod commands;
 pub mod cron;
 pub mod ips;
 pub mod logs;
+pub mod manage;
 pub mod model;
 pub mod scope;
 pub mod search;

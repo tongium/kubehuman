@@ -1,6 +1,6 @@
 # AGENTS.md
 
-kubehuman is a read-only Kubernetes desktop viewer for humans, built with Rust and GPUI.
+kubehuman is a Kubernetes desktop viewer for humans, with guarded editing, built with Rust and GPUI.
 
 ## Read first
 - `intent/intent.md`: what is wanted and why. Written by humans. Don't change it unless asked.
@@ -12,7 +12,9 @@ intent → spec → plan → code.
 - Each new feature gets its own `intent/<feature>/intent.md` + `spec.md`.
 
 ## Hard rules
-- **Read-only:** only `get`/`list` against the API. Never write to the kubeconfig file.
+- **Guarded writes:**
+  - The API is read with `get`/`list` only. Writes (`replace`, `patch`, and `create` of a Job for Run now) are made only from an explicit Save or action confirmed in a dialog that names the target ([manage](intent/manage/spec.md)).
+  - The kubeconfig is written only on an explicit pick or delete of a context, atomically, following kubectl's file rules.
 - **Secrets:**
   - Never log, print, persist or `Debug`-format secret values.
   - Wrap them in `secrecy` types.

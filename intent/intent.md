@@ -22,11 +22,11 @@ Anyone with cluster access can, in seconds and without knowing `kubectl`:
 - **Systems:** Kubernetes clusters, reached through the user's kubeconfig.
 
 ## Constraints
-- Read-only, and it uses only the user's own kubeconfig identity and permissions (RBAC).
+- Read-only by default, and it uses only the user's own kubeconfig identity and permissions (RBAC). Every change needs an explicit, confirmed Save: see [manage](manage/intent.md).
 - Nothing installed in the cluster.
 - Secret values are never written to disk or logs, never sent off the machine, and stay hidden until revealed.
 - Stays responsive on large clusters.
-- **Out of scope:** editing resources, replacing kubectl, Helm or GitOps tools. Pod logs and resource usage were added later: see [logs](logs/intent.md) and [usage](usage/intent.md).
+- **Out of scope:** replacing kubectl, Helm or GitOps tools. Editing was added later: see [manage](manage/intent.md). Pod logs and resource usage were added later: see [logs](logs/intent.md) and [usage](usage/intent.md).
 
 ## Open questions
 - Form factor?

@@ -66,7 +66,7 @@ impl KubeHuman {
 
     /// K2: Tab and Shift-Tab.
     pub(crate) fn cycle_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.popover.is_some() {
+        if self.popover.is_some() || self.modal_open() {
             return;
         }
         let i = ORDER
@@ -79,7 +79,7 @@ impl KubeHuman {
 
     /// ↑ ↓ ← → ↩ while the sidebar or the detail has focus.
     pub(crate) fn nav_key(&mut self, key: NavKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.popover.is_some() {
+        if self.popover.is_some() || self.modal_open() {
             return;
         }
         match (self.pane(window, cx), key) {

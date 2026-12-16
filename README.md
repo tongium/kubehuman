@@ -7,7 +7,7 @@
 <p align="center"><b>Kubernetes, made for humans.</b></p>
 
 <p align="center">
-  A fast, read-only Kubernetes viewer for macOS, built natively in Rust with <a href="https://gpui.rs">GPUI</a>.<br>
+  A fast Kubernetes viewer for macOS, with confirmed editing,, built natively in Rust with <a href="https://gpui.rs">GPUI</a>.<br>
   Find any Secret, config value, IP or log line in seconds, without <code>kubectl</code>.
 </p>
 
@@ -17,7 +17,7 @@
 
 ## Why
 - **Fast.** A native Rust app. No Electron, no browser.
-- **Read-only.** Only reads from the API. Never touches your kubeconfig or current context, but warns when `kubectl` is on a different one.
+- **Careful edits.** Edit the YAML of Deployments, StatefulSets, HPAs, Services and CronJobs in a highlighted editor; edit, add and delete ConfigMap and Secret keys; restart a Deployment or StatefulSet, or run a CronJob now. Every change asks you to confirm the context and target first. Picking a context also switches `kubectl`; the × in the context picker deletes one from your kubeconfig.
 - **Your access, nothing installed.** Uses your kubeconfig and its permissions.
 - **Secrets stay in memory.** Masked by default, never written to disk or logs.
 

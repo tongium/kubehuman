@@ -2859,10 +2859,12 @@ name = "kh-kube"
 version = "0.3.4"
 dependencies = [
  "futures",
+ "jiff",
  "k8s-openapi",
  "kh-core",
  "kube",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

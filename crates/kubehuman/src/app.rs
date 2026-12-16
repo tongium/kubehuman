@@ -166,6 +166,8 @@ impl TextSelection {
 
 pub struct Toast {
     pub text: String,
+    /// A failure: shown with the alert mark instead of a tick.
+    pub warn: bool,
     seq: u64,
 }
 
@@ -253,6 +255,8 @@ pub struct KubeHuman {
 
     /// Settings → Reset settings was clicked once and waits for a second click.
     pub(crate) confirm_reset: bool,
+    /// Manage M4, M8: the open editor.
+    pub(crate) edit: Option<crate::manage::EditSession>,
     pub(crate) toast: Option<Toast>,
     toast_seq: u64,
     fetch_task: Option<Task<()>>,
@@ -392,6 +396,7 @@ impl KubeHuman {
             picker_index: 0,
             scope_before: None,
             confirm_reset: false,
+            edit: None,
             toast: None,
             toast_seq: 0,
             fetch_task: None,
@@ -426,6 +431,8 @@ impl KubeHuman {
         if self.context.as_ref() == Some(&name) {
             return;
         }
+        // Manage M3: an editor belongs to its context.
+        self.edit = None;
         // Leaving a context drops any in-flight fetch; it's re-fetched when we come back.
         self.fetch_task = None;
         self.stop_lists();
@@ -747,6 +754,10 @@ impl KubeHuman {
             return;
         }
         self.close_popover(window, cx);
+        // Manage M3: another popover closes the editor.
+        if self.edit.as_ref().is_some_and(|e| !e.saving) {
+            self.edit = None;
+        }
         if self.context.is_none() && p == Popover::Namespace {
             return;
         }
@@ -861,7 +872,7 @@ impl KubeHuman {
             InputEvent::Confirm => match p {
                 Popover::Context => {
                     if let Some(c) = self.context_matches(cx).get(self.picker_index) {
-                        self.set_context(c.name.clone(), window, cx);
+                        self.pick_context(c.name.clone(), window, cx);
                     }
                 }
                 Popover::Namespace => {
@@ -1025,6 +1036,7 @@ impl KubeHuman {
             // R6: a new selection starts masked.
             *slot = Some(Open::new(r, key));
         }
+        self.drop_stale_edit();
         self.scroll_detail_to_focus();
         cx.notify();
     }
@@ -1133,9 +1145,17 @@ impl KubeHuman {
     }
 
     pub fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
+        self.toast_with(text, false, cx);
+    }
+
+    pub fn show_warn_toast(&mut self, text: String, cx: &mut Context<Self>) {
+        self.toast_with(text, true, cx);
+    }
+
+    fn toast_with(&mut self, text: String, warn: bool, cx: &mut Context<Self>) {
         self.toast_seq += 1;
         let seq = self.toast_seq;
-        self.toast = Some(Toast { text, seq });
+        self.toast = Some(Toast { text, warn, seq });
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(1800))

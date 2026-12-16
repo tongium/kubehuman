@@ -6,10 +6,12 @@ mod assets;
 mod browse;
 mod clipboard;
 mod cron_timeline;
+mod editor;
 mod info;
 mod input;
 mod keys;
 mod logs;
+mod manage;
 mod nav;
 mod pages;
 mod scrollbar;
@@ -64,6 +66,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         about::set_app_icon();
         input::bind_keys(cx);
+        editor::bind_keys(cx);
         keys::bind_keys(cx);
         // Closing the window drops its view and stops its work. The app quits too,
         // unless Keep in Dock is set (read from disk: the view that saved it is gone).

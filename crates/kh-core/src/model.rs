@@ -77,6 +77,8 @@ pub struct SecretObj {
     pub name: String,
     pub type_: String,
     pub created: Option<i64>,
+    /// Manage M9: sent back with an edit, so a concurrent change is refused.
+    pub resource_version: Option<String>,
     /// Sorted by key.
     pub data: Vec<(String, Arc<SecretValue>)>,
 }
@@ -98,6 +100,8 @@ pub struct ConfigMapObj {
     pub namespace: String,
     pub name: String,
     pub created: Option<i64>,
+    /// Manage M9: sent back with an edit, so a concurrent change is refused.
+    pub resource_version: Option<String>,
     /// Sorted by key.
     pub data: Vec<(String, ConfigValue)>,
 }

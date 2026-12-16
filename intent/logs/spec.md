@@ -13,6 +13,8 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - **L5a.** An **order** icon toggle flips between oldest first (default, newest at the bottom) and newest first (newest on top). Switching jumps to the newest line. The choice is kept while the same Pod stays open. Copy all keeps oldest-first order.
 - **L6.** Refresh (⌘R) reloads the logs. Auto-refresh (R15) doesn't touch them.
 
+- **L14.** A Job's detail header has **View logs** while the Job still has a pod (running, or finished but not yet deleted). It opens that pod on its Logs tab, through a link (Back returns to the Job). With several pods, a running one is picked first, else the newest. A Job opened from the CronJobs page loads the namespace's pods for this.
+
 ### Reading
 - **L7.** Each line shows its time (from the API's timestamps, in local time), then the content on one line. Long lines aren't cut: the list scrolls sideways (trackpad, Shift + wheel, or the scrollbar), with time and level scrolling along. The time column fits `12-09 14:32:05` and never wraps.
 - **L8.** **JSON lines:** a line that's a JSON object is shown as
@@ -44,6 +46,6 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - **Client:** logs use their own cached client without the 60s read timeout, so a quiet followed log isn't cut off.
 
 ## Out of scope
-- Logs from several pods at once (a whole Deployment).
+- Logs from several pods at once (a whole Deployment, or every pod of a parallel Job).
 - Saving logs to a file.
 - Formats other than JSON and plain text (logfmt can come later).

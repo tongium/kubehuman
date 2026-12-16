@@ -126,6 +126,10 @@ impl Render for KubeHuman {
                 this.open_popover(Popover::Settings, w, cx)
             }))
             .on_action(cx.listener(|this, _: &Dismiss, w, cx| {
+                // Manage M1, M4: Esc leaves the confirm, or closes the YAML modal.
+                if this.escape_edit(w, cx) {
+                    return;
+                }
                 if this.popover.is_some() {
                     this.close_popover(w, cx)
                 } else {
@@ -148,6 +152,13 @@ impl Render for KubeHuman {
             )
             .child(self.render_bottombar(&t, cx))
             .when_some(self.popover, |d, p| d.child(self.render_popover(p, &t, cx)))
+            // Manage M4, M1: the YAML modal, then the confirm above it.
+            .when(self.editing_yaml().is_some(), |d| {
+                d.child(self.render_yaml_modal(&t, cx))
+            })
+            .when(self.edit.as_ref().is_some_and(|e| e.confirming()), |d| {
+                d.child(self.render_confirm(&t, cx))
+            })
             .when_some(self.toast.as_ref(), |d, toast| {
                 d.child(
                     div()
@@ -166,7 +177,11 @@ impl Render for KubeHuman {
                                 .text_color(if t.dark { t.text } else { t.bg })
                                 .text_size(px(12.))
                                 .shadow_lg()
-                                .child(format!("✓  {}", toast.text)),
+                                .child(if toast.warn {
+                                    format!("⚠  {}", toast.text)
+                                } else {
+                                    format!("✓  {}", toast.text)
+                                }),
                         ),
                 )
             })
@@ -1383,18 +1398,51 @@ impl KubeHuman {
                             .flex_1()
                             .min_w(px(0.))
                             .child(div().child(c.name.clone()))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(t.faint)
-                                    .child(c.cluster.clone()),
-                            ),
+                            // GKE and others name the cluster like the context: show it once.
+                            .when(!c.cluster.is_empty() && c.cluster != c.name, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(t.faint)
+                                        .child(c.cluster.clone()),
+                                )
+                            }),
                     )
-                    .when_some(c.namespace.clone(), |d, ns| {
-                        d.child(ui::badge(ns, t.muted, t.hover))
+                    // Manage M11: × asks, a second click deletes. Not on the active one.
+                    .when(!active, |d| {
+                        let del = c.name.clone();
+                        // M11: quiet until the × itself is hovered, so it doesn't invite a delete.
+                        let group = gpui::SharedString::from(format!("ctx-del-{i}"));
+                        d.child(
+                            div()
+                                .id(("ctx-del", i))
+                                .group(group.clone())
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .h(px(22.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .occlude()
+                                .w(px(22.))
+                                .hover(|s| s.bg(t.danger_soft))
+                                .tooltip(ui::tip("Delete context from kubeconfig"))
+                                .child(
+                                    gpui::svg()
+                                        .path(ui::Icon::Close.path())
+                                        .size(px(12.))
+                                        .text_color(t.faint)
+                                        .group_hover(group, |s| s.text_color(t.danger)),
+                                )
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.ask_delete_context(del.clone(), w, cx)
+                                })),
+                        )
                     })
                     .on_click(
-                        cx.listener(move |this, _, w, cx| this.set_context(name.clone(), w, cx)),
+                        cx.listener(move |this, _, w, cx| this.pick_context(name.clone(), w, cx)),
                     )
             }))
     }
