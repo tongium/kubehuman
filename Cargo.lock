@@ -2843,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "kh-core"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "kh-kube"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "futures",
  "jiff",
@@ -2957,7 +2957,7 @@ dependencies = [
 
 [[package]]
 name = "kubehuman"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
