@@ -19,6 +19,7 @@ mod settings;
 #[cfg(feature = "screenshot")]
 mod shot;
 mod theme;
+mod tray;
 mod ui;
 mod usage;
 mod view;
@@ -76,6 +77,18 @@ fn main() {
             }
         })
         .detach();
+        // menu-bar MB1–MB3: the menu bar icon's clicks.
+        if let Some(mut events) = tray::install() {
+            let tray_backend = backend.clone();
+            cx.spawn(async move |cx| {
+                use futures::StreamExt;
+                while let Some(event) = events.next().await {
+                    let backend = tray_backend.clone();
+                    cx.update(|cx| on_tray_event(event, backend, cx));
+                }
+            })
+            .detach();
+        }
         let opening = open_main_window(backend.clone(), cx);
         #[allow(unused_variables)]
         cx.spawn(async move |cx| {
@@ -111,4 +124,41 @@ fn open_main_window(
         },
         move |window, cx| cx.new(|cx| app::KubeHuman::new(backend, window, cx)),
     )
+}
+
+/// menu-bar MB2, MB3: handles a click in the menu bar icon's menu.
+fn on_tray_event(event: tray::Event, backend: Rc<kh_kube::Backend>, cx: &mut App) {
+    match event {
+        tray::Event::Quit => cx.quit(),
+        tray::Event::Open => {
+            if cx.windows().is_empty() {
+                open_main_window(backend, cx).detach_and_log_err(cx);
+            }
+            cx.activate(true);
+        }
+        tray::Event::Pick(name) => {
+            let view = cx
+                .windows()
+                .into_iter()
+                .find_map(|w| w.downcast::<app::KubeHuman>());
+            if let Some(view) = view {
+                // Same as the picker (M10); the view re-syncs the menu as it renders.
+                let _ = view.update(cx, |this, window, cx| this.pick_context(name, window, cx));
+                return;
+            }
+            // No window: set kubectl's context, so the next window starts on it (R1).
+            cx.spawn(async move |cx| {
+                let n = name.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { kh_kube::kubeconfig::use_context(&n) })
+                    .await;
+                match res {
+                    Ok(()) => tray::set_current(&name),
+                    Err(e) => tracing::warn!(context = %name, kind = ?e.kind, "kubectl context not switched"),
+                }
+            })
+            .detach();
+        }
+    }
 }

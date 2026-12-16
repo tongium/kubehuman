@@ -40,6 +40,13 @@ const SEARCH_W: f32 = 480.;
 
 impl Render for KubeHuman {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // menu-bar MB4: the menu bar icon lists the same contexts.
+        crate::tray::sync(
+            self.configs
+                .iter()
+                .flat_map(|c| c.contexts.iter().map(|x| x.name.as_str())),
+            self.context.as_deref(),
+        );
         let t = Theme::for_appearance(window.appearance());
         div()
             .size_full()
