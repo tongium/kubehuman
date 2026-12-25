@@ -20,8 +20,6 @@ mod scrollbar;
 mod sessions;
 mod settings;
 mod shell;
-#[cfg(feature = "screenshot")]
-mod shot;
 mod terminal;
 mod theme;
 mod tray;
@@ -96,15 +94,7 @@ fn main() {
             })
             .detach();
         }
-        let opening = open_main_window(backend.clone(), cx);
-        #[allow(unused_variables)]
-        cx.spawn(async move |cx| {
-            let handle = opening.await?;
-            #[cfg(feature = "screenshot")]
-            shot::run(handle, cx).await?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+        open_main_window(backend.clone(), cx).detach_and_log_err(cx);
         cx.activate(true);
     });
 }

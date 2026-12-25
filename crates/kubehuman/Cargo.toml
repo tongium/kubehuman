@@ -12,7 +12,6 @@ anyhow = "=1.0.105"
 dirs = "=7.0.0"
 futures = "=0.3.34"
 jiff = "=0.2.46"
-image = { version = "=0.25.10", default-features = false, features = ["png"], optional = true }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -21,10 +20,6 @@ tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 unicode-segmentation = "=1.14.0"
 zeroize = "=1.9.2"
-
-[features]
-# Dev only: renders scripted screenshots of the UI (see src/shot.rs).
-screenshot = ["gpui/test-support", "gpui_platform/test-support", "dep:image"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"

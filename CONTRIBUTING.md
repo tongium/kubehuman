@@ -20,9 +20,6 @@ Install from source: `cargo build --release -p kubehuman`, then `scripts/bundle-
 | `kh-kube` | kubeconfig, cached clients, paginated typed and dynamic lists on tokio. |
 | `kubehuman` | The GPUI app. |
 
-## Dev screenshots
-`--features screenshot` drives the UI through scripted states and saves PNGs to `$KH_SHOT_DIR`. Run it against a mock cluster only, with `KH_CONFIG_DIR` set to a temp dir so your settings aren't touched.
-
 ## App icon
 `crates/kubehuman/assets/app-icon/`: `icon-1024.png` (set as the Dock icon at launch) and `AppIcon.icns` (used by the app bundle). Artwork generated with the grok CLI's `image_gen`, then masked to the macOS icon grid (824px tile on 1024px).
 

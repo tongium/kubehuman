@@ -7,7 +7,7 @@
 <p align="center"><b>Kubernetes, made for humans.</b></p>
 
 <p align="center">
-  A fast Kubernetes viewer for macOS, with confirmed editing,, built natively in Rust with <a href="https://gpui.rs">GPUI</a>.<br>
+  A fast Kubernetes viewer for macOS, with confirmed editing, built natively in Rust with <a href="https://gpui.rs">GPUI</a>.<br>
   Find any Secret, config value, IP or log line in seconds, without <code>kubectl</code>.
 </p>
 
@@ -22,6 +22,17 @@
 - **Shell.** Open a shell in a container from its Commands tab, after a confirm, in a built-in terminal. Running shells are listed in the Sessions panel too.
 - **Your access, nothing installed.** Uses your kubeconfig and its permissions.
 - **Secrets stay in memory.** Masked by default, never written to disk or logs.
+
+## See it work
+**Ship a release.** Change an image, confirm the target, then watch the pods roll out.
+
+<p align="center">
+  <img src="docs/images/rollout.gif" width="820" alt="A Deployment rolling out a new image, one pod at a time, until all 3 pods are available">
+</p>
+
+| Shell in a container | Port forward on 127.0.0.1 |
+|---|---|
+| <img src="docs/images/shell.png" alt="A shell in a pod, listed in the Sessions panel"> | <img src="docs/images/port-forward.png" alt="A port forward started from the Commands tab, listed in the Sessions panel"> |
 
 ## Install
 ```sh
