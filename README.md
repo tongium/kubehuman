@@ -32,10 +32,9 @@ ln -sf "$(brew --prefix kubehuman)/KubeHuman.app" ~/Applications/KubeHuman.app
 
 - Prebuilt for Apple silicon on macOS 15+. Elsewhere it builds from source (needs `xcode-select --install`).
 - The last line adds the app to Launchpad and Spotlight. Update with `brew upgrade kubehuman`.
-- To build it yourself, see [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## Connect
 KubeHuman reads the same kubeconfig as `kubectl` (`KUBECONFIG`, or `~/.kube/config`) and opens on your current context and namespace. Cloud logins (EKS, GKE, AKS, OIDC) work when their plugin is on your shell's `PATH`.
 
 ## Credits
-Built on [GPUI](https://gpui.rs) from the [Zed](https://zed.dev) team, and [kube-rs](https://kube.rs). Apache-2.0, see [LICENSE.md](./LICENSE.md).
+Built on [GPUI](https://gpui.rs) from the [Zed](https://zed.dev) team, and [kube-rs](https://kube.rs).
