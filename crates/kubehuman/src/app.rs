@@ -221,6 +221,14 @@ pub struct KubeHuman {
     pub(crate) forwards: Vec<crate::forward::Forward>,
     pub(crate) forward_seq: u64,
 
+    // Shells (exec spec): ended when dropped (X10).
+    pub(crate) shells: Vec<crate::shell::Shell>,
+    pub(crate) shell_seq: u64,
+    /// X4: the shell whose sheet is shown.
+    pub(crate) shown_shell: Option<u64>,
+    /// The Sessions panel was hidden from the top bar.
+    pub(crate) sessions_hidden: bool,
+
     // Resource usage (usage spec).
     pub(crate) node_pods: Option<crate::usage::NodePods>,
     pub(crate) node_sort: Option<kh_core::usage::SortBy>,
@@ -378,6 +386,10 @@ impl KubeHuman {
             log_seq: 0,
             forwards: Vec::new(),
             forward_seq: 0,
+            shells: Vec::new(),
+            shell_seq: 0,
+            shown_shell: None,
+            sessions_hidden: false,
             node_pods: None,
             node_sort: None,
             usage_sort: Default::default(),
@@ -583,10 +595,15 @@ impl KubeHuman {
 
     pub fn drag_resize(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         if let Some((col, from, w0)) = self.resizing {
-            let w = if col.vertical() {
-                w0 - (f32::from(at.y) - from)
+            let moved = if col.vertical() {
+                f32::from(at.y) - from
             } else {
-                w0 + f32::from(at.x) - from
+                f32::from(at.x) - from
+            };
+            let w = if col.grows_back() {
+                w0 - moved
+            } else {
+                w0 + moved
             };
             self.settings.columns.set(col, w);
             cx.notify();
@@ -904,6 +921,8 @@ impl KubeHuman {
     // ---------- pages, selection ----------
 
     pub fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        // Exec X9: picking a page hides a shown shell; it keeps running.
+        self.hide_shell(window, cx);
         if self.page != page {
             if page == Page::Search {
                 self.page_before_search = self.page;

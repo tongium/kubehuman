@@ -11,6 +11,7 @@ pub mod model;
 pub mod scope;
 pub mod search;
 pub mod snapshot;
+pub mod term_keys;
 pub mod text;
 pub mod usage;
 pub mod value;

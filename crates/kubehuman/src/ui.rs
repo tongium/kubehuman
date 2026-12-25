@@ -315,6 +315,10 @@ pub enum Icon {
     Logs,
     /// Port forward P1.
     Stop,
+    /// Exec X1.
+    Terminal,
+    /// Exec X4: hide a shell.
+    Minimize,
 }
 
 impl Icon {
@@ -356,6 +360,8 @@ impl Icon {
             Icon::Trash => "icons/trash.svg",
             Icon::Play => "icons/play.svg",
             Icon::Stop => "icons/square.svg",
+            Icon::Terminal => "icons/terminal.svg",
+            Icon::Minimize => "icons/minus.svg",
             Icon::Restart => "icons/rotate-ccw.svg",
             Icon::Logs => "icons/logs.svg",
         }

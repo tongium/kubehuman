@@ -1,5 +1,5 @@
 //! Port forwards ([port-forward spec](../../../intent/port-forward/spec.md)): started from
-//! the Commands tab (P1), listed at the end of the sidebar (P7).
+//! the Commands tab (P1), listed in the Sessions panel (P7).
 
 use futures::StreamExt;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Task, div, px};
@@ -107,6 +107,7 @@ impl KubeHuman {
             error: None,
             _task: task,
         });
+        self.reveal_sessions();
         cx.notify();
     }
 
@@ -145,21 +146,12 @@ impl KubeHuman {
         }
     }
 
-    /// P7: the sidebar's PORT FORWARDS rows, empty when there are none.
+    /// P7: the Sessions panel's PORT FORWARDS rows, empty when there are none.
     pub(crate) fn render_forwards(&self, t: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         if self.forwards.is_empty() {
             return out;
         }
-        out.push(
-            div()
-                .flex_none()
-                .h(px(1.))
-                .mx(px(8.))
-                .my(px(6.))
-                .bg(t.border)
-                .into_any_element(),
-        );
         out.push(
             div()
                 .flex_none()

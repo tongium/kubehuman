@@ -51,6 +51,12 @@ pub enum Action {
     RunNow { namespace: String, name: String },
     /// M11: a kubeconfig context (not a cluster write).
     DeleteContext { name: String },
+    /// Exec X2: a shell in a container.
+    OpenShell {
+        namespace: String,
+        pod: String,
+        container: String,
+    },
 }
 
 impl Action {
@@ -88,6 +94,16 @@ impl Action {
                 "Run now",
                 "Create a Job from CronJob".into(),
                 format!("{namespace}/{name}"),
+            ),
+            Action::OpenShell {
+                namespace,
+                pod,
+                container,
+            } => (
+                "Open a shell in this container?",
+                "Open shell",
+                format!("Run a shell in container {container} (it can change the container)"),
+                format!("{namespace}/{pod}"),
             ),
         }
     }
@@ -485,7 +501,7 @@ impl KubeHuman {
     }
 
     /// M1: the user confirmed; send it to the edit's own context (M3).
-    pub fn confirm_save(&mut self, cx: &mut Context<Self>) {
+    pub fn confirm_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(configs) = self.configs.clone() else {
             return;
         };
@@ -498,6 +514,23 @@ impl KubeHuman {
             let name = name.clone();
             self.edit = None;
             self.delete_context(name, cx);
+            return;
+        }
+        if let EditTarget::Action(Action::OpenShell {
+            namespace,
+            pod,
+            container,
+        }) = &edit.target
+        {
+            // Exec X2: done once confirmed, in the dialog's own context (M3).
+            let (ctx, ns, pod, c) = (
+                edit.context.clone(),
+                namespace.clone(),
+                pod.clone(),
+                container.clone(),
+            );
+            self.edit = None;
+            self.open_shell(ctx, ns, pod, c, window, cx);
             return;
         }
         let Some(pending) = edit.pending.take() else {
@@ -549,7 +582,7 @@ impl KubeHuman {
                     self.backend
                         .run_cron_job(&configs, ctx, namespace.clone(), name.clone())
                 }
-                Action::DeleteContext { .. } => return,
+                Action::DeleteContext { .. } | Action::OpenShell { .. } => return,
             },
             _ => return,
         };
@@ -619,7 +652,7 @@ impl KubeHuman {
                     self.load_list(res, cx);
                 }
             }
-            EditTarget::Action(Action::DeleteContext { .. }) => {}
+            EditTarget::Action(Action::DeleteContext { .. } | Action::OpenShell { .. }) => {}
             EditTarget::Action(Action::RunNow { name, .. }) => {
                 let job = created.unwrap_or_else(|| "a Job".into());
                 self.show_toast(format!("Started {job} from {name}"), cx);
@@ -1037,8 +1070,9 @@ impl KubeHuman {
                                     ),
                             )
                             .child(
-                                save_button(t, "confirm-save", button, session.saving)
-                                    .on_click(cx.listener(|this, _, _, cx| this.confirm_save(cx))),
+                                save_button(t, "confirm-save", button, session.saving).on_click(
+                                    cx.listener(|this, _, w, cx| this.confirm_save(w, cx)),
+                                ),
                             ),
                     ),
             )

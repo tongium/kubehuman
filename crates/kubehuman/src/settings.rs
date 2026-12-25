@@ -31,6 +31,8 @@ pub struct Columns {
     pub results: f32,
     /// Logs L8: the line inspector's height.
     pub log_inspector: f32,
+    /// The Sessions panel's width (spec Design → UI).
+    pub sessions: f32,
 }
 
 impl Default for Columns {
@@ -40,6 +42,7 @@ impl Default for Columns {
             list: 330.,
             results: 520.,
             log_inspector: 220.,
+            sessions: 240.,
         }
     }
 }
@@ -51,12 +54,19 @@ pub enum Column {
     List,
     Results,
     LogInspector,
+    /// The Sessions panel, on the right.
+    Sessions,
 }
 
 impl Column {
     /// The inspector's edge is on top, so it moves up and down and grows upward.
     pub fn vertical(self) -> bool {
         self == Column::LogInspector
+    }
+
+    /// The edge is on the pane's left or top, so moving it left or up makes it bigger.
+    pub fn grows_back(self) -> bool {
+        matches!(self, Column::LogInspector | Column::Sessions)
     }
 }
 
@@ -67,6 +77,7 @@ impl Columns {
             Column::List => self.list,
             Column::Results => self.results,
             Column::LogInspector => self.log_inspector,
+            Column::Sessions => self.sessions,
         }
     }
 
@@ -77,6 +88,7 @@ impl Columns {
             Column::List => (240., 720.),
             Column::Results => (320., 960.),
             Column::LogInspector => (100., 640.),
+            Column::Sessions => (180., 480.),
         };
         let w = w.clamp(min, max).round();
         match c {
@@ -84,6 +96,7 @@ impl Columns {
             Column::List => self.list = w,
             Column::Results => self.results = w,
             Column::LogInspector => self.log_inspector = w,
+            Column::Sessions => self.sessions = w,
         }
     }
 }

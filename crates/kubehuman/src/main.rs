@@ -16,9 +16,12 @@ mod manage;
 mod nav;
 mod pages;
 mod scrollbar;
+mod sessions;
 mod settings;
+mod shell;
 #[cfg(feature = "screenshot")]
 mod shot;
+mod terminal;
 mod theme;
 mod tray;
 mod ui;
@@ -35,12 +38,13 @@ use gpui::{
 use gpui_platform::application;
 
 fn main() {
-    // Logs never include values; only names and error kinds are logged.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .init();
+    // Logs never include values; only names and error kinds are logged. The terminal
+    // crates log what a shell printed, so they're off at every level (exec X11).
+    let filter = ["alacritty_terminal=off", "vte=off"].iter().fold(
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        |f, d| f.add_directive(d.parse().expect("valid directive")),
+    );
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 
     // Apps opened from Finder get a minimal PATH; cloud login plugins live elsewhere.
     if let Some(path) = kh_kube::shell::login_shell_path() {
@@ -69,6 +73,7 @@ fn main() {
         about::set_app_icon();
         input::bind_keys(cx);
         editor::bind_keys(cx);
+        terminal::bind_keys(cx);
         keys::bind_keys(cx);
         // Closing the window drops its view and stops its work. The app quits too,
         // unless Keep in Dock is set (read from disk: the view that saved it is gone).

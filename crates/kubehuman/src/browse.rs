@@ -608,6 +608,7 @@ impl KubeHuman {
 
     /// B5a: a pinned type's sidebar item opens its list.
     pub(crate) fn open_pinned(&mut self, r: ResType, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_shell(window, cx);
         let page = if r.is_builtin_catalog() {
             Page::BuiltIn
         } else {
@@ -714,13 +715,14 @@ impl KubeHuman {
             .filter(|c| self.kubectl_context.as_deref() != Some(*c));
         let ns = obj.namespace.as_deref();
         let is_pod = obj.kind == "Pod";
-        // (section, caption, command, port forward P1: (remote, local))
-        type Row = (&'static str, String, String, Option<(u16, u16)>);
+        // (section, caption, command, what the row's button runs)
+        type Row = (&'static str, String, String, Option<RowRun>);
         let mut rows: Vec<Row> = Vec::new();
         if is_pod {
             for c in crate::logs::containers(obj).into_iter().filter(|c| !c.init) {
                 let cmd = commands::exec(ctx, ns, &obj.name, &c.name);
-                rows.push(("EXEC", c.name, cmd, None));
+                let run = RowRun::Shell(c.name.clone());
+                rows.push(("EXEC", c.name, cmd, Some(run)));
             }
         }
         let (target, ports) = if is_pod {
@@ -740,7 +742,8 @@ impl KubeHuman {
             }
             let cmd = commands::port_forward(ctx, ns, target, &obj.name, local, p.port);
             let forward = u16::try_from(p.port).ok().zip(u16::try_from(local).ok());
-            rows.push(("PORT FORWARD", caption, cmd, forward));
+            let run = forward.map(|(remote, local)| RowRun::Forward { remote, local });
+            rows.push(("PORT FORWARD", caption, cmd, run));
         }
         let sections: &[&str] = if is_pod {
             &["EXEC", "PORT FORWARD"]
@@ -757,11 +760,7 @@ impl KubeHuman {
                 div()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child(if is_pod {
-                        "Run these in a terminal, or start a port forward here."
-                    } else {
-                        "Run these in a terminal, or start one here."
-                    }),
+                    .child("Copy one for a terminal, or run it here with its button."),
             );
         for (n, section) in sections.iter().enumerate() {
             if n > 0 {
@@ -769,7 +768,7 @@ impl KubeHuman {
             }
             out = out.child(ui::label(t, *section).mt(px(6.)));
             let mut any = false;
-            for (i, (sec, caption, cmd, forward)) in rows.iter().enumerate() {
+            for (i, (sec, caption, cmd, run)) in rows.iter().enumerate() {
                 if sec != section {
                     continue;
                 }
@@ -779,7 +778,7 @@ impl KubeHuman {
                     i,
                     caption.clone(),
                     cmd.clone(),
-                    *forward,
+                    run.clone(),
                     obj,
                     cx,
                 ));
@@ -796,8 +795,9 @@ impl KubeHuman {
         out.into_any_element()
     }
 
-    /// One command: a caption, then the command (selectable) with a copy button, and for
-    /// a port forward a Start or Stop button (port-forward P1).
+    /// One command: a caption, then the command (selectable) with a copy button, and a
+    /// button that runs it: Start or Stop for a port forward (port-forward P1), Open shell
+    /// for exec (exec X1).
     #[allow(clippy::too_many_arguments)]
     fn command_row(
         &self,
@@ -805,7 +805,7 @@ impl KubeHuman {
         i: usize,
         mut caption: String,
         cmd: String,
-        forward: Option<(u16, u16)>,
+        run: Option<RowRun>,
         obj: &RawObject,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -817,6 +817,10 @@ impl KubeHuman {
             ForwardKind::Service
         };
         let ns = obj.namespace.clone().unwrap_or_default();
+        let forward = match &run {
+            Some(RowRun::Forward { remote, local }) => Some((*remote, *local)),
+            _ => None,
+        };
         let running = forward.and_then(|(remote, _)| {
             self.forward_for(&ns, &kind, &obj.name, remote)
                 .map(|f| (f.id, f.local))
@@ -827,6 +831,22 @@ impl KubeHuman {
                 None => " · starting…".into(),
             });
         }
+        let shell = match run {
+            Some(RowRun::Shell(container)) => {
+                let action = crate::manage::Action::OpenShell {
+                    namespace: ns.clone(),
+                    pod: obj.name.clone(),
+                    container,
+                };
+                Some(
+                    ui::icon_button(t, ("cmd-shell", i), ui::Icon::Terminal, "Open shell")
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.start_action(action.clone(), w, cx)
+                        })),
+                )
+            }
+            _ => None,
+        };
         let action = forward.map(|(remote, local)| match running {
             Some((id, _)) => {
                 ui::icon_button(t, ("cmd-forward", i), ui::Icon::Stop, "Stop forwarding")
@@ -889,7 +909,8 @@ impl KubeHuman {
                                 this.copy_text("command".into(), copy.clone(), cx)
                             })),
                     )
-                    .children(action),
+                    .children(action)
+                    .children(shell),
             )
     }
 
@@ -2114,4 +2135,13 @@ fn count_label(r: &ResType, n: usize) -> String {
     } else {
         plural_label(r)
     }
+}
+
+/// What a Commands row's button runs.
+#[derive(Clone)]
+enum RowRun {
+    /// Port forward P1.
+    Forward { remote: u16, local: u16 },
+    /// Exec X1: a shell in this container.
+    Shell(String),
 }

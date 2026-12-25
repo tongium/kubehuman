@@ -24,7 +24,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
   - **Go:** every sidebar page (⌘1–⌘9, then ⌘0, in sidebar order, skipping Jobs ⇧⌘J and Built-in ⇧⌘B), Search (⌘F), Switch Context (⌘K), Choose Namespaces (⇧⌘N), Refresh (⌘R), Cluster Info (⌘I, [cluster-info C1](../cluster-info/spec.md)), Back (⌘[) and Forward (⌘]) through detail links ([R19](../spec.md)).
   - **Help:** Keyboard Shortcuts (⌘/). macOS adds its menu search here, which finds and highlights any menu item.
 - **K5.** Keyboard Shortcuts opens a sheet listing every shortcut, grouped as in the menus plus the pane keys above. Esc or a click outside closes it.
-- **K6.** While an editor has focus, its keys win over the pane keys (↑ ↓ ← → Enter Tab Esc ⌘C): see [manage Design → Editor](../manage/spec.md).
+- **K6.** While an editor has focus, its keys win over the pane keys (↑ ↓ ← → Enter Tab Esc ⌘C): see [manage Design → Editor](../manage/spec.md). A terminal takes every key but ⌘ shortcuts: see [exec X6](../exec/spec.md).
 
 ## Design
 - **Shortcuts:** one table in `kubehuman::keys` feeds the key bindings, the Go menu and the sheet. The README doesn't list shortcuts; ⌘/ shows them in the app.

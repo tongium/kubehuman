@@ -12,13 +12,13 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - **P5.** Each TCP connection to the local port opens its own stream to the pod. A failed connection (pod gone, port closed) doesn't stop the forward; its error shows on the forward until the next connection succeeds.
 - **P6.** A start failure (403, no pod, bind failed) shows a toast and removes the forward. 403 reads "No access to port-forward".
 
-### Sidebar
-- **P7.** While any forward exists, the sidebar ends with a ruled **PORT FORWARDS** section. Each row:
+### Sessions panel
+- **P7.** Each forward is a row in the **PORT FORWARDS** section of the Sessions panel ([spec Design → UI](../spec.md)), below SHELLS. Each row:
   - a status dot: green when listening, warn colour while starting or after a failed connection (the error on hover);
   - `localhost:<port>`, then a faint `<kind>/<name>:<port>` line, with the context name first when it isn't the active one;
   - a **Stop** (×) button.
   - Clicking the row copies `localhost:<port>`.
-- **P8.** Sidebar ↑ ↓ ([keyboard](../keyboard/spec.md)) skips these rows, and the Go menu ([K4](../keyboard/spec.md)) doesn't list them.
+- **P8.** Pane keys ([keyboard](../keyboard/spec.md)) don't reach these rows, and the Go menu ([K4](../keyboard/spec.md)) doesn't list them.
 
 ### Lifetime
 - **P9.** A forward keeps running across context and page switches. It belongs to the context it was started in.
@@ -47,7 +47,6 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 | Traffic not kept | Bytes are copied between sockets and never logged or stored. |
 
 ## Out of scope
-- Exec (still copy-only, B6b).
 - UDP or SCTP ports.
 - Forwarding to a pod by hand-picked port, or several ports in one forward.
 - Following a Service to a new pod when the picked one goes away.

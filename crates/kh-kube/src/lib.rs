@@ -4,6 +4,7 @@
 pub mod browse;
 mod convert;
 mod error;
+pub mod exec;
 pub mod forward;
 pub mod info;
 pub mod kubeconfig;

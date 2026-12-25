@@ -153,7 +153,16 @@ impl Render for KubeHuman {
                     .child(self.render_sidebar(&t, cx))
                     .child(self.splitter(Column::Sidebar, &t, cx))
                     .child(self.render_main(&t, cx))
-                    .when(self.popover.is_none(), |d| {
+                    // Exec X8, port forward P7: running sessions on the right.
+                    .when(self.sessions_shown(), |d| {
+                        d.child(self.splitter(Column::Sessions, &t, cx))
+                            .child(self.render_sessions_panel(&t, cx))
+                    })
+                    // Exec X4: the shown shell covers the list and detail panes.
+                    .when(self.shown_shell.is_some(), |d| {
+                        d.child(self.render_shell_sheet(&t, cx))
+                    })
+                    .when(self.popover.is_none() && self.shown_shell.is_none(), |d| {
                         d.child(self.focus_marker(&t, window, cx))
                     }),
             )
@@ -321,6 +330,7 @@ impl KubeHuman {
             .child(div().flex_1().min_w(px(PILL_GAP)))
             .child(self.render_search_field(t, cx))
             .child(self.link_buttons(t, cx))
+            .child(self.sessions_button(t, cx))
             .child(
                 ui::icon_button(t, "settings", ui::Icon::Settings, "Settings (⌘,)")
                     .occlude()
@@ -423,7 +433,7 @@ impl KubeHuman {
             .bg(t.accent)
             .map(|d| match width {
                 Some(w) => d.w(px(w)),
-                None => d.right_0(),
+                None => d.right(px(self.sessions_width())),
             })
     }
 
@@ -484,6 +494,7 @@ impl KubeHuman {
                     Column::List => "split-list",
                     Column::Results => "split-results",
                     Column::LogInspector => "split-log-inspector",
+                    Column::Sessions => "split-sessions",
                 })
                 .absolute()
                 .top_0()
@@ -892,8 +903,6 @@ impl KubeHuman {
                 }
             }
         }
-        // Port forward P7: active forwards end the list.
-        nav_items.extend(self.render_forwards(t, cx));
 
         div()
             .flex()
