@@ -85,6 +85,32 @@ pub fn check_new_key<'a>(
     Ok(())
 }
 
+/// Set-image SI2: the byte range of an image reference's tag, or of its digest when it is
+/// pinned by one (`registry:5000/app:1.2@sha256:…`). `None` when it has neither.
+pub fn image_tag_range(image: &str) -> Option<std::ops::Range<usize>> {
+    if let Some(at) = image.find('@') {
+        return Some(at + 1..image.len());
+    }
+    // A ':' before the last '/' is a registry port, not a tag.
+    let name_start = image.rfind('/').map_or(0, |i| i + 1);
+    let colon = image[name_start..].rfind(':')? + name_start;
+    Some(colon + 1..image.len())
+}
+
+/// Set-image SI3: a new image for a container that now runs `current`.
+pub fn check_image(image: &str, current: &str) -> Result<(), String> {
+    if image.is_empty() {
+        return Err("Enter an image.".into());
+    }
+    if image.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Images have no spaces.".into());
+    }
+    if image == current {
+        return Err("That's the current image.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +210,29 @@ mod tests {
     fn encodes_secret_values() {
         assert_eq!(encode_secret("postgres-pw").as_str(), "cG9zdGdyZXMtcHc=");
         assert_eq!(encode_secret("").as_str(), "");
+    }
+
+    #[test]
+    fn finds_the_image_tag() {
+        let tag = |i: &str| image_tag_range(i).map(|r| i[r].to_string());
+        assert_eq!(tag("nginx:1.27").as_deref(), Some("1.27"));
+        assert_eq!(tag("reg.io:5000/team/app:v2").as_deref(), Some("v2"));
+        assert_eq!(tag("reg.io:5000/team/app"), None);
+        assert_eq!(tag("nginx"), None);
+        assert_eq!(tag("app:1@sha256:abc").as_deref(), Some("sha256:abc"));
+        assert_eq!(tag("app:").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn checks_new_images() {
+        assert!(check_image("app:2", "app:1").is_ok());
+        assert!(check_image("", "app:1").is_err());
+        assert!(check_image("app: 2", "app:1").is_err());
+        assert!(
+            check_image("app:1", "app:1")
+                .unwrap_err()
+                .contains("current")
+        );
     }
 
     #[test]

@@ -41,8 +41,8 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   | Kind | Summary |
   |---|---|
   | Node | Ready, roles, pool (B15), version, IPs, OS, runtime, capacity (memory in KiB/MiB/GiB), taints, conditions |
-  | Deployment, StatefulSet | ready/desired, images, strategy or service, selector, conditions |
-  | CronJob | schedule, suspended, last run, active Jobs, images |
+  | Deployment, StatefulSet | ready/desired, images (editable, [SI1](../set-image/spec.md)), strategy or service, selector, conditions |
+  | CronJob | schedule, suspended, last run, active Jobs, images (editable, SI1) |
   | Job | succeeded/completions, failed, start and finish, duration |
   | Pod | kubectl-style status (e.g. CrashLoopBackOff, OOMKilled, Terminating), ready, restarts, node, IP, containers with state and last termination |
   | Service | type, cluster IP, external address, ports, selector |

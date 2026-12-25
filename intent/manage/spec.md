@@ -5,7 +5,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 ## Requirements
 
 ### Confirm every change
-- **M1.** Save, and every action (M8b, M11, M12, M13, opening a shell [X2](../exec/spec.md)), never writes directly. It opens a confirm dialog that names the context, the action, kind, namespace/name and (for a value) the key. It never shows a secret value. **Save** in the dialog sends it. **Cancel** or Esc goes back to the editor with the edit kept, or, for an action, closes the dialog.
+- **M1.** Save, and every action (M8b, M11, M12, M13, opening a shell [X2](../exec/spec.md), changing an image [SI4](../set-image/spec.md)), never writes directly. It opens a confirm dialog that names the context, the action, kind, namespace/name and (for a value) the key. It never shows a secret value. **Save** in the dialog sends it. **Cancel** or Esc goes back to the editor with the edit kept, or, for an action, closes the dialog.
 - **M2.** While a save is in flight, Save and the dialog ignore further clicks. Open editors have a red border and a red Save button.
 - **M3.** An editor targets the context it was opened in. Switching context, or opening another popover, closes it without saving.
 
@@ -63,4 +63,5 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - YAML editing of other kinds (M4).
 - Rollback, scale, suspend and other actions.
 - Secrets as YAML (B4): their values are edited one key at a time.
+- Changing an image from the Summary: [set-image](../set-image/spec.md).
 - Port forward: [port-forward](../port-forward/spec.md). Shell (confirmed like an action): [exec](../exec/spec.md).

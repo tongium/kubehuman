@@ -59,6 +59,20 @@ pub struct KeyDelete {
     pub resource_version: Option<String>,
 }
 
+/// Set-image SI5: one container's new image.
+#[derive(Debug)]
+pub struct ImageEdit {
+    pub context: String,
+    /// A Deployment, StatefulSet or CronJob.
+    pub res: ResType,
+    pub namespace: String,
+    pub name: String,
+    pub container: String,
+    pub image: String,
+    /// The image the Summary showed; the write is refused if it changed since.
+    pub current: String,
+}
+
 impl Backend {
     /// M4: one object, fresh, for the YAML editor. Only the M4 kinds, never a Secret (B4).
     pub fn get_object(
@@ -269,6 +283,51 @@ impl Backend {
         rx
     }
 
+    /// Set-image SI5: `kubectl set image` for one container, pinned to the version shown.
+    pub fn set_image(&self, configs: &KubeConfigs, edit: ImageEdit) -> WriteResult {
+        let (tx, rx) = oneshot::channel();
+        let kubeconfig = (*configs.config).clone();
+        let clients = self.clients.clone();
+        self.runtime.spawn(async move {
+            let res = async {
+                let pod_spec = pod_spec_path(&edit.res).ok_or_else(|| {
+                    KhError::new(
+                        ErrorKind::Other,
+                        format!("{} images can't be changed here.", edit.res.kind),
+                    )
+                })?;
+                let client = crate::cached_client(&clients, kubeconfig, &edit.context).await?;
+                let ar = crate::browse::api_resource(&edit.res);
+                let api: Api<DynamicObject> = Api::namespaced_with(client, &edit.namespace, &ar);
+                // SI5: status updates bump `resourceVersion` during a rollout, so the
+                // check is on the image itself, against a fresh copy pinned below.
+                let fresh = api.get(&edit.name).await.map_err(|e| error::classify(&e))?;
+                let body = serde_json::to_value(&fresh)
+                    .map_err(|e| KhError::new(ErrorKind::Other, e.to_string()))?;
+                if container_image(&body, pod_spec, &edit.container) != Some(edit.current.as_str())
+                {
+                    return Err(KhError::new(
+                        ErrorKind::Other,
+                        "The image changed since it was shown. Cancel and look again.",
+                    ));
+                }
+                let rv = fresh.metadata.resource_version.as_deref();
+                let patch = image_patch(&edit, rv).expect("kind checked");
+                api.patch(
+                    &edit.name,
+                    &PatchParams::default(),
+                    &Patch::Strategic(&patch),
+                )
+                .await
+                .map(|_| None)
+                .map_err(|e| write_error(&e))
+            }
+            .await;
+            let _ = tx.send(res);
+        });
+        rx
+    }
+
     /// M13: `kubectl create job --from=cronjob/<name>`. Returns the new Job's name.
     pub fn run_cron_job(
         &self,
@@ -331,6 +390,53 @@ fn restart_patch(now: &str) -> serde_json::Value {
             "kubectl.kubernetes.io/restartedAt": now
         }}}}
     })
+}
+
+/// Set-image SI5: the strategic merge patch `kubectl set image` sends (containers merge by
+/// name), plus the `resourceVersion`. `None` for kinds outside SI1.
+fn image_patch(edit: &ImageEdit, resource_version: Option<&str>) -> Option<serde_json::Value> {
+    let pod_spec = serde_json::json!({ "containers": [
+        { "name": edit.container, "image": edit.image }
+    ]});
+    let template = serde_json::json!({ "template": { "spec": pod_spec } });
+    let spec = if edit.res == ResType::cron_jobs() {
+        serde_json::json!({ "jobTemplate": { "spec": template } })
+    } else if edit.res == ResType::deployments() || edit.res == ResType::stateful_sets() {
+        template
+    } else {
+        return None;
+    };
+    let mut patch = serde_json::json!({ "spec": spec });
+    if let Some(rv) = resource_version {
+        patch["metadata"] = serde_json::json!({ "resourceVersion": rv });
+    }
+    Some(patch)
+}
+
+/// SI5: where a kind keeps its pod spec. `None` for kinds outside SI1.
+fn pod_spec_path(res: &ResType) -> Option<&'static str> {
+    if *res == ResType::cron_jobs() {
+        Some("/spec/jobTemplate/spec/template/spec")
+    } else if *res == ResType::deployments() || *res == ResType::stateful_sets() {
+        Some("/spec/template/spec")
+    } else {
+        None
+    }
+}
+
+/// The image of the app container named `container`.
+fn container_image<'a>(
+    body: &'a serde_json::Value,
+    pod_spec: &str,
+    container: &str,
+) -> Option<&'a str> {
+    body.pointer(pod_spec)?
+        .get("containers")?
+        .as_array()?
+        .iter()
+        .find(|c| c.get("name").and_then(|n| n.as_str()) == Some(container))?
+        .get("image")?
+        .as_str()
 }
 
 /// M13: the Job `kubectl create job --from=cronjob/<name>` makes, named by the server.
@@ -437,6 +543,42 @@ mod tests {
             serde_json::Value::Null
         );
         assert!(delete_key_patch(&d).get("data").is_none());
+    }
+
+    #[test]
+    fn image_patch_shape() {
+        let mut e = ImageEdit {
+            context: "c".into(),
+            res: ResType::deployments(),
+            namespace: "ns".into(),
+            name: "web".into(),
+            container: "app".into(),
+            image: "app:2".into(),
+            current: "app:1".into(),
+        };
+        assert_eq!(
+            image_patch(&e, Some("9")).unwrap(),
+            serde_json::json!({"metadata":{"resourceVersion":"9"},"spec":{"template":{"spec":{"containers":[{"name":"app","image":"app:2"}]}}}})
+        );
+        e.res = ResType::cron_jobs();
+        assert_eq!(
+            image_patch(&e, None).unwrap()["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"]
+                [0]["image"],
+            "app:2"
+        );
+        e.res = ResType::pods();
+        assert!(image_patch(&e, None).is_none());
+    }
+
+    #[test]
+    fn finds_a_container_image() {
+        let body = serde_json::json!({"spec": {"jobTemplate": {"spec": {"template": {"spec": {
+            "containers": [{"name": "a", "image": "a:1"}, {"name": "b", "image": "b:7"}]
+        }}}}}});
+        let path = pod_spec_path(&ResType::cron_jobs()).unwrap();
+        assert_eq!(container_image(&body, path, "b"), Some("b:7"));
+        assert_eq!(container_image(&body, path, "c"), None);
+        assert!(pod_spec_path(&ResType::pods()).is_none());
     }
 
     #[test]

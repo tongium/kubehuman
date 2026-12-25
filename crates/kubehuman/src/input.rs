@@ -74,7 +74,10 @@ pub struct TextInput {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
+    /// Bounds of the whole text line, shifted left by the scroll.
     last_bounds: Option<Bounds<Pixels>>,
+    /// How far the text is scrolled left, so the cursor stays in view.
+    scroll_x: Pixels,
     is_selecting: bool,
 }
 
@@ -91,6 +94,7 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            scroll_x: px(0.),
             is_selecting: false,
         }
     }
@@ -109,6 +113,17 @@ impl TextInput {
         self.marked_range = None;
         cx.emit(InputEvent::Changed);
         cx.notify();
+    }
+
+    /// Selects a byte range of the text (clamped), e.g. an image tag (set-image SI2).
+    pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let len = self.content.len();
+        let (start, end) = (range.start.min(len), range.end.min(len));
+        if self.content.is_char_boundary(start) && self.content.is_char_boundary(end) {
+            self.selected_range = start..end;
+            self.selection_reversed = false;
+            cx.notify();
+        }
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
@@ -487,6 +502,9 @@ struct TextElement {
 }
 
 struct PrepaintState {
+    /// The text line's bounds: the field's, shifted left by the scroll.
+    text_bounds: Bounds<Pixels>,
+    scroll_x: Pixels,
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
@@ -579,6 +597,20 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
         let accent = style.color.opacity(0.9);
         let cursor_pos = line.x_for_index(if input.content.is_empty() { 0 } else { cursor });
+        // Scroll sideways just enough to keep the cursor (the selection's moving end) in view.
+        let room = (bounds.size.width - px(2.)).max(px(0.));
+        let mut scroll_x = input.scroll_x;
+        if cursor_pos - scroll_x > room {
+            scroll_x = cursor_pos - room;
+        }
+        if cursor_pos < scroll_x {
+            scroll_x = cursor_pos;
+        }
+        scroll_x = scroll_x.min((line.width - room).max(px(0.))).max(px(0.));
+        let bounds = Bounds::new(
+            point(bounds.left() - scroll_x, bounds.top()),
+            size(bounds.size.width + scroll_x, bounds.size.height),
+        );
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -609,6 +641,8 @@ impl Element for TextElement {
             )
         };
         PrepaintState {
+            text_bounds: bounds,
+            scroll_x,
             line: Some(line),
             cursor,
             selection,
@@ -619,13 +653,14 @@ impl Element for TextElement {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        _bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
+        let bounds = prepaint.text_bounds;
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.input.clone()),
@@ -650,9 +685,11 @@ impl Element for TextElement {
         {
             window.paint_quad(cursor);
         }
+        let scroll_x = prepaint.scroll_x;
         self.input.update(cx, |input, _cx| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
+            input.scroll_x = scroll_x;
         });
     }
 }

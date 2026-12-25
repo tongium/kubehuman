@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review.
 - search config;
 - filter by namespace.
 
-Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find by name](./name-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md), [Homebrew bottles](./homebrew-bottles/spec.md), [manage](./manage/spec.md), [port forward](./port-forward/spec.md), [shell](./exec/spec.md).
+Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find by name](./name-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md), [Homebrew bottles](./homebrew-bottles/spec.md), [manage](./manage/spec.md), [port forward](./port-forward/spec.md), [shell](./exec/spec.md), [change image](./set-image/spec.md).
 
 ## Requirements
 

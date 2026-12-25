@@ -9,7 +9,7 @@ use gpui::{
 use kh_core::browse::{RawObject, ResType};
 use kh_core::{ConfigValue, Kind, ResourceRef};
 use kh_kube::KhError;
-use kh_kube::manage::{KeyDelete, KeyEdit};
+use kh_kube::manage::{ImageEdit, KeyDelete, KeyEdit};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -31,6 +31,15 @@ pub enum EditTarget {
     Key(ResourceRef, Option<String>),
     /// M8b, M12, M13: a one-click change; only the confirm is shown.
     Action(Action),
+    /// Set-image SI1: one container's image in a Deployment, StatefulSet or CronJob.
+    Image {
+        res: ResType,
+        namespace: String,
+        name: String,
+        container: String,
+        /// The image the Summary showed.
+        current: String,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -117,6 +126,8 @@ enum Pending {
         value: Zeroizing<String>,
     },
     Action,
+    /// Set-image SI4.
+    Image(String),
 }
 
 /// The one open editor.
@@ -154,6 +165,20 @@ impl KubeHuman {
         })
     }
 
+    /// Set-image SI2: the open image field for this container of this object, if any.
+    pub fn editing_image(&self, res: &ResType, key: &str, container: &str) -> Option<&EditSession> {
+        self.edit.as_ref().filter(|e| match &e.target {
+            EditTarget::Image {
+                res: r,
+                namespace,
+                name,
+                container: c,
+                ..
+            } => r == res && c == container && format!("{namespace}/{name}") == key,
+            _ => false,
+        })
+    }
+
     /// The YAML modal or the confirm covers the panes: their keys wait.
     pub(crate) fn modal_open(&self) -> bool {
         self.edit
@@ -174,6 +199,19 @@ impl KubeHuman {
         let stale = match self.edit.as_ref().map(|e| &e.target) {
             Some(EditTarget::Key(r, _)) => {
                 self.browse_open.is_some() || !self.open().is_some_and(|o| &o.resource == r)
+            }
+            // SI7: only while its object's Summary is shown.
+            Some(EditTarget::Image {
+                res,
+                namespace,
+                name,
+                ..
+            }) => {
+                self.detail_tab != crate::browse::DetailTab::Summary
+                    || !self
+                        .browse_open
+                        .as_ref()
+                        .is_some_and(|o| &o.res == res && o.key == format!("{namespace}/{name}"))
             }
             _ => false,
         };
@@ -359,6 +397,61 @@ impl KubeHuman {
         cx.notify();
     }
 
+    /// Set-image SI1–SI2: opens the image field for one container, with its tag selected.
+    pub fn start_image_edit(
+        &mut self,
+        target: EditTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctx) = self.context.clone() else {
+            return;
+        };
+        if self.edit.as_ref().is_some_and(|e| e.saving) {
+            return;
+        }
+        let EditTarget::Image { current, .. } = &target else {
+            return;
+        };
+        let current = current.clone();
+        self.selection = None;
+        let input = cx.new(|cx| {
+            let mut i = TextInput::new("Image", cx);
+            i.set_text(current.clone(), cx);
+            if let Some(r) = kh_core::manage::image_tag_range(&current) {
+                i.select(r, cx);
+            }
+            i
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, w, cx| match ev {
+            InputEvent::Confirm => this.request_save(w, cx),
+            InputEvent::Cancel => this.cancel_edit(w, cx),
+            InputEvent::Changed => {
+                if let Some(e) = this.edit.as_mut() {
+                    e.error = None;
+                }
+                cx.notify();
+            }
+            InputEvent::Up | InputEvent::Down => {}
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.edit = Some(EditSession {
+            target,
+            context: ctx,
+            editor: None,
+            key_input: Some(input),
+            load_error: None,
+            original: None,
+            resource_version: None,
+            pending: None,
+            saving: false,
+            error: None,
+            _task: None,
+            _subs: vec![sub],
+        });
+        cx.notify();
+    }
+
     /// M8b, M12, M13: asks to confirm a one-click change.
     pub fn start_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ctx) = self.context.clone() else {
@@ -432,11 +525,28 @@ impl KubeHuman {
         else {
             return;
         };
+        if let EditTarget::Image { current, .. } = &edit.target {
+            let image = edit
+                .key_input
+                .as_ref()
+                .map(|i| i.read(cx).text().trim().to_string())
+                .unwrap_or_default();
+            if let Err(e) = kh_core::manage::check_image(&image, current) {
+                edit.error = Some(e);
+                cx.notify();
+                return;
+            }
+            edit.error = None;
+            edit.pending = Some(Pending::Image(image));
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
         let Some(editor) = edit.editor.clone() else {
             return;
         };
         let pending = match &edit.target {
-            EditTarget::Action(_) => return,
+            EditTarget::Action(_) | EditTarget::Image { .. } => return,
             EditTarget::Yaml { .. } => {
                 let Some(original) = edit.original.clone() else {
                     return;
@@ -496,6 +606,8 @@ impl KubeHuman {
         edit.pending = None;
         if let Some(editor) = &edit.editor {
             window.focus(&editor.focus_handle(cx), cx);
+        } else if let Some(input) = &edit.key_input {
+            window.focus(&input.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -552,6 +664,27 @@ impl KubeHuman {
                     key,
                     value,
                     resource_version: edit.resource_version.clone(),
+                },
+            ),
+            (
+                EditTarget::Image {
+                    res,
+                    namespace,
+                    name,
+                    container,
+                    current,
+                },
+                Pending::Image(image),
+            ) => self.backend.set_image(
+                &configs,
+                ImageEdit {
+                    context: ctx,
+                    res: res.clone(),
+                    namespace: namespace.clone(),
+                    name: name.clone(),
+                    container: container.clone(),
+                    image,
+                    current: current.clone(),
                 },
             ),
             (EditTarget::Action(action), Pending::Action) => match action {
@@ -627,6 +760,18 @@ impl KubeHuman {
         match target {
             EditTarget::Yaml { res, name, .. } => {
                 self.show_toast(format!("Saved {} {name}", res.kind), cx);
+                if same_context {
+                    self.load_list(res, cx);
+                }
+            }
+            // SI6.
+            EditTarget::Image {
+                res,
+                name,
+                container,
+                ..
+            } => {
+                self.show_toast(format!("Set image of {container} in {name}"), cx);
                 if same_context {
                     self.load_list(res, cx);
                 }
@@ -855,6 +1000,38 @@ impl KubeHuman {
             .into_any_element()
     }
 
+    /// Set-image SI2: the image field in a red frame, with its error and Save / Cancel.
+    pub(crate) fn render_image_edit(
+        &self,
+        t: &Theme,
+        session: &EditSession,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(input) = session.key_input.clone() else {
+            return div().into_any_element();
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .border_2()
+                    .border_color(t.danger)
+                    .bg(t.surface)
+                    .font_family(MONO)
+                    .text_size(px(12.))
+                    .child(input),
+            )
+            .child(self.edit_footer(t, session, cx))
+            .into_any_element()
+    }
+
     /// Error, key hints and Cancel / Save, under an editor.
     fn edit_footer(&self, t: &Theme, session: &EditSession, cx: &mut Context<Self>) -> AnyElement {
         div()
@@ -870,12 +1047,13 @@ impl KubeHuman {
                         .map(|e| ui::warn_line(t, 12., e).text_color(t.danger)),
                 ),
             )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(t.faint)
-                    .child("⌘S save · Esc cancel"),
-            )
+            .child(div().text_size(px(11.)).text_color(t.faint).child(
+                if session.editor.is_some() {
+                    "⌘S save · Esc cancel"
+                } else {
+                    "↩ save · Esc cancel"
+                },
+            ))
             .child(
                 ui::button(t, "edit-cancel", "Cancel", ButtonKind::Secondary)
                     .on_click(cx.listener(|this, _, w, cx| this.cancel_edit(w, cx))),
@@ -994,6 +1172,22 @@ impl KubeHuman {
                     None => name.clone(),
                 },
             ),
+            (
+                EditTarget::Image {
+                    res,
+                    namespace,
+                    name,
+                    container,
+                    ..
+                },
+                Some(Pending::Image(_)),
+            ) => {
+                (title, button) = ("Change this image?", "Set image");
+                (
+                    format!("Set image of container {container} in {}", res.kind),
+                    format!("{namespace}/{name}"),
+                )
+            }
             (EditTarget::Key(r, existing), Some(Pending::Key { key, .. })) => (
                 if existing.is_some() {
                     format!("Change key {key} in {}", r.kind.label())
@@ -1050,6 +1244,13 @@ impl KubeHuman {
                         _ => d
                             .child(row("Object", target))
                             .child(row("Context", session.context.clone())),
+                    })
+                    // SI4: both images.
+                    .map(|d| match (&session.target, &session.pending) {
+                        (EditTarget::Image { current, .. }, Some(Pending::Image(image))) => d
+                            .child(row("New", image.clone()))
+                            .child(row("Current", current.clone())),
+                        _ => d,
                     })
                     .children(
                         session

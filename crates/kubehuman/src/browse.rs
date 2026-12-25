@@ -15,6 +15,7 @@ use kh_kube::KhError;
 use kh_kube::browse::{ListEvent, ListRequest, TypesSource};
 
 use crate::app::{KubeHuman, Page};
+use crate::manage::EditTarget;
 use crate::pages::search_box;
 use crate::settings::Column;
 use crate::theme::Theme;
@@ -1846,11 +1847,29 @@ impl KubeHuman {
                 .children(fields)
                 .into_any_element(),
         );
+        // Set-image SI1: the open object's type, when its images can be changed.
+        let image_res = self
+            .browse_open
+            .as_ref()
+            .map(|o| o.res.clone())
+            .filter(|r| {
+                [
+                    ResType::deployments(),
+                    ResType::stateful_sets(),
+                    ResType::cron_jobs(),
+                ]
+                .contains(r)
+            });
         for s in sum.sections {
+            let images = s.title == "Images";
             let rows: Vec<AnyElement> = s
                 .rows
                 .into_iter()
-                .map(|(k, v)| row(self, k, v, cx))
+                .enumerate()
+                .map(|(i, (k, v))| match image_res.as_ref().filter(|_| images) {
+                    Some(res) => self.image_row(t, res, obj, key, i, k, v, &mut row, cx),
+                    None => row(self, k, v, cx),
+                })
                 .collect();
             blocks.push(
                 div()
@@ -1869,6 +1888,68 @@ impl KubeHuman {
             blocks.insert(1, self.selects_section(t, obj, cx));
         }
         div().flex().flex_col().children(blocks).into_any_element()
+    }
+
+    /// Set-image SI1–SI2: an IMAGES row with an Edit image action, or the open field.
+    #[allow(clippy::too_many_arguments)]
+    fn image_row(
+        &self,
+        t: &Theme,
+        res: &ResType,
+        obj: &RawObject,
+        key: &str,
+        i: usize,
+        container: String,
+        image: String,
+        row: &mut impl FnMut(&Self, String, String, &mut Context<Self>) -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(session) = self.editing_image(res, key, &container) {
+            return div()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .py(px(5.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(150.))
+                        .pt(px(7.))
+                        .text_size(px(12.))
+                        .text_color(t.muted)
+                        .child(container),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(self.render_image_edit(t, session, cx)),
+                )
+                .into_any_element();
+        }
+        let target = EditTarget::Image {
+            res: res.clone(),
+            namespace: obj.namespace.clone().unwrap_or_default(),
+            name: obj.name.clone(),
+            container: container.clone(),
+            current: image.clone(),
+        };
+        div()
+            .flex()
+            .items_start()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(row(self, container, image, cx)),
+            )
+            .child(div().pt(px(2.)).child(
+                ui::icon_button(t, ("edit-image", i), ui::Icon::Pencil, "Edit image").on_click(
+                    cx.listener(move |this, _, w, cx| this.start_image_edit(target.clone(), w, cx)),
+                ),
+            ))
+            .into_any_element()
     }
 
     /// B11: the Pods a Service selects and the workloads that own them, as links.
