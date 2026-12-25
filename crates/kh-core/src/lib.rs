@@ -8,6 +8,7 @@ pub mod ips;
 pub mod logs;
 pub mod manage;
 pub mod model;
+pub mod rollout;
 pub mod scope;
 pub mod search;
 pub mod snapshot;

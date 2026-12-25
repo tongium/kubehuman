@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - **SI3.** Before the confirm, it refuses an image that is empty, has spaces, or is the current image.
 - **SI4.** The confirm (M1) names the context, kind and namespace/name, the container, the new image and the current one.
 - **SI5.** After the confirm, it does what `kubectl set image` does for that container: a strategic merge patch of the pod template's `containers` entry with that name (`spec.template.spec`, or `spec.jobTemplate.spec.template.spec` for a CronJob). It first re-reads the object and refuses if that container's image is no longer the one shown ("The image changed since it was shown"); the patch carries the re-read `resourceVersion`. A status update during a rollout doesn't block it. Errors keep the field open.
-- **SI6.** After a save, the field closes, a toast names the container and object, and the list reloads (M7).
+- **SI6.** After a save, the field closes, a toast names the container and object, and the list reloads (M7). A Deployment or StatefulSet then shows its rollout live ([RW1](../rollout-watch/spec.md)).
 - **SI7.** The field closes without saving when another object or tab is shown, or the context changes (M3).
 
 ## Design

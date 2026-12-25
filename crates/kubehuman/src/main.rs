@@ -15,6 +15,7 @@ mod logs;
 mod manage;
 mod nav;
 mod pages;
+mod rollout;
 mod scrollbar;
 mod sessions;
 mod settings;

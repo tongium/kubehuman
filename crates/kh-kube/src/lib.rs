@@ -10,6 +10,7 @@ pub mod info;
 pub mod kubeconfig;
 pub mod logs;
 pub mod manage;
+pub mod rollout;
 pub mod shell;
 pub mod volumes;
 

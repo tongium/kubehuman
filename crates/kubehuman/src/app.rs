@@ -228,6 +228,8 @@ pub struct KubeHuman {
     pub(crate) shown_shell: Option<u64>,
     /// The Sessions panel was hidden from the top bar.
     pub(crate) sessions_hidden: bool,
+    /// Rollout watches (rollout-watch spec RW1).
+    pub(crate) rollouts: Vec<crate::rollout::Rollout>,
 
     // Resource usage (usage spec).
     pub(crate) node_pods: Option<crate::usage::NodePods>,
@@ -315,7 +317,11 @@ impl KubeHuman {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
-                    .update(cx, |this, cx| this.auto_refresh_tick(cx))
+                    .update(cx, |this, cx| {
+                        // Rollout-watch RW2: every second, even while a popover is open.
+                        this.rollout_tick(cx);
+                        this.auto_refresh_tick(cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -390,6 +396,7 @@ impl KubeHuman {
             shell_seq: 0,
             shown_shell: None,
             sessions_hidden: false,
+            rollouts: Vec::new(),
             node_pods: None,
             node_sort: None,
             usage_sort: Default::default(),
@@ -451,6 +458,8 @@ impl KubeHuman {
         }
         // Manage M3: an editor belongs to its context.
         self.edit = None;
+        // Rollout-watch RW4.
+        self.rollouts.clear();
         // Leaving a context drops any in-flight fetch; it's re-fetched when we come back.
         self.fetch_task = None;
         self.stop_lists();

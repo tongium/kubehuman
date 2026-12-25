@@ -1887,6 +1887,10 @@ impl KubeHuman {
         if obj.kind == "Service" {
             blocks.insert(1, self.selects_section(t, obj, cx));
         }
+        // Rollout-watch RW3: first, while a watch is on.
+        if let Some(r) = self.rollout_section(t, obj, cx) {
+            blocks.insert(0, r);
+        }
         div().flex().flex_col().children(blocks).into_any_element()
     }
 

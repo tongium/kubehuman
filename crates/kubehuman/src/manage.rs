@@ -756,6 +756,7 @@ impl KubeHuman {
             }
         };
         let same_context = self.context.as_deref() == Some(edit.context.as_str());
+        let edit_context = edit.context.clone();
         self.edit = None;
         match target {
             EditTarget::Yaml { res, name, .. } => {
@@ -767,13 +768,16 @@ impl KubeHuman {
             // SI6.
             EditTarget::Image {
                 res,
+                namespace,
                 name,
                 container,
                 ..
             } => {
                 self.show_toast(format!("Set image of {container} in {name}"), cx);
                 if same_context {
-                    self.load_list(res, cx);
+                    self.load_list(res.clone(), cx);
+                    // Rollout-watch RW1.
+                    self.start_rollout(edit_context, res, namespace, name, cx);
                 }
             }
             EditTarget::Key(r, key) => {
@@ -791,10 +795,16 @@ impl KubeHuman {
                 }
                 self.show_toast(format!("Deleted {key} from {}", r.name), cx);
             }
-            EditTarget::Action(Action::Restart { res, name, .. }) => {
+            EditTarget::Action(Action::Restart {
+                res,
+                namespace,
+                name,
+            }) => {
                 self.show_toast(format!("Restarting {name}"), cx);
                 if same_context {
-                    self.load_list(res, cx);
+                    self.load_list(res.clone(), cx);
+                    // Rollout-watch RW1.
+                    self.start_rollout(edit_context, res, namespace, name, cx);
                 }
             }
             EditTarget::Action(Action::DeleteContext { .. } | Action::OpenShell { .. }) => {}

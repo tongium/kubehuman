@@ -24,7 +24,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 ### Actions
 - **M12.** A Deployment's or StatefulSet's detail header has **Restart** (with a restart icon). After the confirm, it does what `kubectl rollout restart` does: patches `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` with the current time (RFC 3339), so pods roll out again.
 - **M13.** A CronJob's detail header has **Run now** (with a play icon). After the confirm, it does what `kubectl create job --from=cronjob/<name>` does: creates a Job from the CronJob's `jobTemplate` (labels, annotations and spec), with `generateName: <name>-manual-` (the name is cut so the Job name stays within 63 characters), the annotation `cronjob.kubernetes.io/instantiate: manual`, and an owner reference to the CronJob. The toast names the new Job.
-- **M14.** After an action, the toast says it was done, and the list and snapshot reload as in M7.
+- **M14.** After an action, the toast says it was done, and the list and snapshot reload as in M7. A Restart also starts a live rollout watch ([RW1](../rollout-watch/spec.md)).
 
 ### Contexts
 - **M10.** Picking a context in the picker also makes it `kubectl`'s current context (like `kubectl config use-context`). If that write fails, the app still switches and a toast says so.

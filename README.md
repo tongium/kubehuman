@@ -17,7 +17,7 @@
 
 ## Why
 - **Fast.** A native Rust app. No Electron, no browser.
-- **Careful edits.** Edit the YAML of Deployments, StatefulSets, HPAs, Services and CronJobs in a highlighted editor; edit, add and delete ConfigMap and Secret keys; change a container image from the Summary to ship a release; restart a Deployment or StatefulSet, or run a CronJob now. Every change asks you to confirm the context and target first. Picking a context also switches `kubectl`; the × in the context picker deletes one from your kubeconfig.
+- **Careful edits.** Edit the YAML of Deployments, StatefulSets, HPAs, Services and CronJobs in a highlighted editor; edit, add and delete ConfigMap and Secret keys; change a container image from the Summary to ship a release, then watch the pods roll out live; restart a Deployment or StatefulSet, or run a CronJob now. Every change asks you to confirm the context and target first. Picking a context also switches `kubectl`; the × in the context picker deletes one from your kubeconfig.
 - **Port forward.** Start a port forward to a Pod or Service from its Commands tab, on `127.0.0.1`. Active forwards are listed in the Sessions panel on the right, where you can stop them.
 - **Shell.** Open a shell in a container from its Commands tab, after a confirm, in a built-in terminal. Running shells are listed in the Sessions panel too.
 - **Your access, nothing installed.** Uses your kubeconfig and its permissions.
