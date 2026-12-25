@@ -3,6 +3,7 @@
 pub mod browse;
 pub mod commands;
 pub mod cron;
+pub mod forward;
 pub mod ips;
 pub mod logs;
 pub mod manage;

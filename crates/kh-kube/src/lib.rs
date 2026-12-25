@@ -4,6 +4,7 @@
 pub mod browse;
 mod convert;
 mod error;
+pub mod forward;
 pub mod info;
 pub mod kubeconfig;
 pub mod logs;
@@ -147,7 +148,8 @@ pub struct Backend {
     pub(crate) runtime: tokio::runtime::Runtime,
     /// B-spec: one client per context, so exec-plugin logins run once, not per list.
     pub(crate) clients: ClientCache,
-    /// Logs: clients without a read timeout, so a quiet followed log isn't cut off (L5).
+    /// Logs and port forwards: clients without a read timeout, so a quiet followed log
+    /// (L5) or an idle forward isn't cut off.
     pub(crate) log_clients: ClientCache,
 }
 

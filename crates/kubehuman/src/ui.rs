@@ -313,6 +313,8 @@ pub enum Icon {
     Restart,
     /// Logs L14.
     Logs,
+    /// Port forward P1.
+    Stop,
 }
 
 impl Icon {
@@ -353,6 +355,7 @@ impl Icon {
             Icon::Pencil => "icons/pencil.svg",
             Icon::Trash => "icons/trash.svg",
             Icon::Play => "icons/play.svg",
+            Icon::Stop => "icons/square.svg",
             Icon::Restart => "icons/rotate-ccw.svg",
             Icon::Logs => "icons/logs.svg",
         }

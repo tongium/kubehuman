@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review.
 - search config;
 - filter by namespace.
 
-Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find by name](./name-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md), [Homebrew bottles](./homebrew-bottles/spec.md), [manage](./manage/spec.md).
+Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find by name](./name-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md), [Homebrew bottles](./homebrew-bottles/spec.md), [manage](./manage/spec.md), [port forward](./port-forward/spec.md).
 
 ## Requirements
 
@@ -74,7 +74,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find b
   - Each switch builds a new `kube::Client` from the in-memory kubeconfig, and writes `current-context` ([M10](./manage/spec.md)).
   - At startup the app reads `PATH` from the user's login shell, so cloud login plugins can be found when the app is opened from Finder.
 - **Fetching:**
-  - Only `list` and `get`, paginated, with up to 8 requests at once. Writes: [manage](./manage/spec.md).
+  - Only `list` and `get`, paginated, with up to 8 requests at once. Writes: [manage](./manage/spec.md). Port-forward streams: [port forward](./port-forward/spec.md).
   - Kinds: Namespaces (also the connection check), Secrets, ConfigMaps, Deployments, StatefulSets, DaemonSets, CronJobs, and Jobs not owned by a CronJob. Pods, Services and Nodes are kept only as slim IP records ([find by IP](./ip-search/spec.md)); full Pods are too large and are covered by their owners.
   - Workload usage comes from `env[].valueFrom`, `envFrom` and `configMap`/`secret`/`projected` volumes, matched within the same namespace.
   - A 403 on a cluster-wide list falls back to listing per namespace.
@@ -98,7 +98,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find b
 ## How each constraint is met
 | Constraint | How |
 |---|---|
-| Read-only (default) | Only `get`/`list` until the user saves an edit or runs an action and confirms it; the kubeconfig changes only on pick or delete ([manage](./manage/spec.md)). |
+| Read-only (default) | Only `get`/`list` until the user saves an edit or runs an action and confirms it; the kubeconfig changes only on pick or delete ([manage](./manage/spec.md)). A port forward changes no object and starts only from Start ([P1–P2](./port-forward/spec.md)). |
 | User's RBAC | Credentials come from kubeconfig only, and a 403 shows as "no access". |
 | Nothing in the cluster | It's a local binary. |
 | Secrets safe | Values stay in memory only, wrapped in `secrecy`, masked by default and kept out of logs. |

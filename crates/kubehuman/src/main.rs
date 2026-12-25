@@ -7,6 +7,7 @@ mod browse;
 mod clipboard;
 mod cron_timeline;
 mod editor;
+mod forward;
 mod info;
 mod input;
 mod keys;

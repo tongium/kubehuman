@@ -63,4 +63,4 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - YAML editing of other kinds (M4).
 - Rollback, scale, suspend and other actions.
 - Secrets as YAML (B4): their values are edited one key at a time.
-- Running the B6b commands, which are still copied only.
+- Running the B6b exec commands, which are still copied only. Port forward: [port-forward](../port-forward/spec.md).

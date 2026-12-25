@@ -892,6 +892,8 @@ impl KubeHuman {
                 }
             }
         }
+        // Port forward P7: active forwards end the list.
+        nav_items.extend(self.render_forwards(t, cx));
 
         div()
             .flex()

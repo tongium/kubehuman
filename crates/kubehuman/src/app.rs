@@ -217,6 +217,10 @@ pub struct KubeHuman {
     pub(crate) log_scroll: UniformListScrollHandle,
     pub(crate) log_seq: u64,
 
+    // Port forwards (port-forward spec): stopped when dropped (P10).
+    pub(crate) forwards: Vec<crate::forward::Forward>,
+    pub(crate) forward_seq: u64,
+
     // Resource usage (usage spec).
     pub(crate) node_pods: Option<crate::usage::NodePods>,
     pub(crate) node_sort: Option<kh_core::usage::SortBy>,
@@ -372,6 +376,8 @@ impl KubeHuman {
             log_filter,
             log_scroll: UniformListScrollHandle::new(),
             log_seq: 0,
+            forwards: Vec::new(),
+            forward_seq: 0,
             node_pods: None,
             node_sort: None,
             usage_sort: Default::default(),

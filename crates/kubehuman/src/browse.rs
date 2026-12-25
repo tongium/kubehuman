@@ -714,12 +714,13 @@ impl KubeHuman {
             .filter(|c| self.kubectl_context.as_deref() != Some(*c));
         let ns = obj.namespace.as_deref();
         let is_pod = obj.kind == "Pod";
-        // (section, caption, command)
-        let mut rows: Vec<(&'static str, String, String)> = Vec::new();
+        // (section, caption, command, port forward P1: (remote, local))
+        type Row = (&'static str, String, String, Option<(u16, u16)>);
+        let mut rows: Vec<Row> = Vec::new();
         if is_pod {
             for c in crate::logs::containers(obj).into_iter().filter(|c| !c.init) {
                 let cmd = commands::exec(ctx, ns, &obj.name, &c.name);
-                rows.push(("EXEC", c.name, cmd));
+                rows.push(("EXEC", c.name, cmd, None));
             }
         }
         let (target, ports) = if is_pod {
@@ -738,7 +739,8 @@ impl KubeHuman {
                 caption.push_str(&format!(" → localhost:{local}"));
             }
             let cmd = commands::port_forward(ctx, ns, target, &obj.name, local, p.port);
-            rows.push(("PORT FORWARD", caption, cmd));
+            let forward = u16::try_from(p.port).ok().zip(u16::try_from(local).ok());
+            rows.push(("PORT FORWARD", caption, cmd, forward));
         }
         let sections: &[&str] = if is_pod {
             &["EXEC", "PORT FORWARD"]
@@ -755,7 +757,11 @@ impl KubeHuman {
                 div()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child("Run these in a terminal. kubehuman only shows them."),
+                    .child(if is_pod {
+                        "Run these in a terminal, or start a port forward here."
+                    } else {
+                        "Run these in a terminal, or start one here."
+                    }),
             );
         for (n, section) in sections.iter().enumerate() {
             if n > 0 {
@@ -763,12 +769,20 @@ impl KubeHuman {
             }
             out = out.child(ui::label(t, *section).mt(px(6.)));
             let mut any = false;
-            for (i, (sec, caption, cmd)) in rows.iter().enumerate() {
+            for (i, (sec, caption, cmd, forward)) in rows.iter().enumerate() {
                 if sec != section {
                     continue;
                 }
                 any = true;
-                out = out.child(self.command_row(t, i, caption.clone(), cmd.clone(), obj, cx));
+                out = out.child(self.command_row(
+                    t,
+                    i,
+                    caption.clone(),
+                    cmd.clone(),
+                    *forward,
+                    obj,
+                    cx,
+                ));
             }
             if !any {
                 let empty = if *section == "EXEC" {
@@ -782,17 +796,58 @@ impl KubeHuman {
         out.into_any_element()
     }
 
-    /// One command: a caption, then the command (selectable) with a copy button.
+    /// One command: a caption, then the command (selectable) with a copy button, and for
+    /// a port forward a Start or Stop button (port-forward P1).
+    #[allow(clippy::too_many_arguments)]
     fn command_row(
         &self,
         t: &Theme,
         i: usize,
-        caption: String,
+        mut caption: String,
         cmd: String,
+        forward: Option<(u16, u16)>,
         obj: &RawObject,
         cx: &mut Context<Self>,
     ) -> Div {
+        use kh_kube::forward::ForwardKind;
         let copy = cmd.clone();
+        let kind = if obj.kind == "Pod" {
+            ForwardKind::Pod
+        } else {
+            ForwardKind::Service
+        };
+        let ns = obj.namespace.clone().unwrap_or_default();
+        let running = forward.and_then(|(remote, _)| {
+            self.forward_for(&ns, &kind, &obj.name, remote)
+                .map(|f| (f.id, f.local))
+        });
+        if let Some((_, local)) = running {
+            caption.push_str(&match local {
+                Some(l) => format!(" · forwarding on localhost:{l}"),
+                None => " · starting…".into(),
+            });
+        }
+        let action = forward.map(|(remote, local)| match running {
+            Some((id, _)) => {
+                ui::icon_button(t, ("cmd-forward", i), ui::Icon::Stop, "Stop forwarding")
+                    .on_click(cx.listener(move |this, _, _, cx| this.stop_forward(id, cx)))
+            }
+            None => {
+                let name = obj.name.clone();
+                let (ns, kind) = (ns.clone(), kind.clone());
+                ui::icon_button(t, ("cmd-forward", i), ui::Icon::Play, "Start port forward")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.start_forward(
+                            ns.clone(),
+                            kind.clone(),
+                            name.clone(),
+                            remote,
+                            local,
+                            cx,
+                        )
+                    }))
+            }
+        });
         let colours = ui::shell_highlights(t, &kh_core::commands::shell_tokens(&cmd));
         div()
             .flex()
@@ -833,7 +888,8 @@ impl KubeHuman {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.copy_text("command".into(), copy.clone(), cx)
                             })),
-                    ),
+                    )
+                    .children(action),
             )
     }
 

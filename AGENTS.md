@@ -14,6 +14,7 @@ intent → spec → plan → code.
 ## Hard rules
 - **Guarded writes:**
   - The API is read with `get`/`list` only. Writes (`replace`, `patch`, and `create` of a Job for Run now) are made only from an explicit Save or action confirmed in a dialog that names the target ([manage](intent/manage/spec.md)).
+  - A port forward (`pods/portforward`) changes no object: it starts only from an explicit Start and binds `127.0.0.1` only ([port-forward](intent/port-forward/spec.md)).
   - The kubeconfig is written only on an explicit pick or delete of a context, atomically, following kubectl's file rules.
 - **Secrets:**
   - Never log, print, persist or `Debug`-format secret values.
