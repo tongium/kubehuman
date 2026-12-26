@@ -1,4 +1,4 @@
-//! Kubernetes client and data fetching for kubehuman. Reads with `get`/`list`; writes only
+//! Kubernetes client and data fetching for kubehuman. Reads with `get`/`list`, and `watch` ([`watch`]); writes only
 //! through [`manage`] and [`kubeconfig`], on an explicit user action.
 
 pub mod browse;
@@ -13,6 +13,7 @@ pub mod manage;
 pub mod rollout;
 pub mod shell;
 pub mod volumes;
+pub mod watch;
 
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -150,7 +151,7 @@ pub struct Backend {
     pub(crate) runtime: tokio::runtime::Runtime,
     /// B-spec: one client per context, so exec-plugin logins run once, not per list.
     pub(crate) clients: ClientCache,
-    /// Logs and port forwards: clients without a read timeout, so a quiet followed log
+    /// Logs, port forwards and watches: clients without a read timeout, so a quiet followed log
     /// (L5) or an idle forward isn't cut off.
     pub(crate) log_clients: ClientCache,
 }
@@ -481,6 +482,16 @@ where
         if token.is_none() {
             return Ok(out);
         }
+    }
+}
+
+/// How often a stream checks whether its receiver was dropped.
+pub(crate) const CANCEL_POLL: Duration = Duration::from_secs(1);
+
+/// Resolves once the receiver is dropped (the view closed or moved on).
+pub(crate) async fn receiver_gone<T>(tx: &mpsc::UnboundedSender<T>) {
+    while !tx.is_closed() {
+        tokio::time::sleep(CANCEL_POLL).await;
     }
 }
 

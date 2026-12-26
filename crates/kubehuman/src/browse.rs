@@ -45,6 +45,8 @@ pub struct ListState {
     /// Each load gets its own id, so a refresh can't drop another list's results.
     pub(crate) generation: u64,
     task: Option<Task<()>>,
+    /// Live updates: following `items` as they change.
+    pub(crate) live: crate::live::ListLive,
 }
 
 impl ListState {
@@ -57,6 +59,7 @@ impl ListState {
     }
 
     fn stop(&mut self) {
+        self.live.leave();
         if self.loading {
             self.task = None;
             self.loading = false;
@@ -197,6 +200,7 @@ impl KubeHuman {
 
     /// B7: load the visible page's kinds unless they're cached.
     pub(crate) fn ensure_visible(&mut self, cx: &mut Context<Self>) {
+        self.sync_live(cx);
         if self.page.is_picker() && self.custom_type.is_none() {
             if self.page == Page::CustomResources
                 && self
@@ -218,8 +222,9 @@ impl KubeHuman {
         self.sync_volume_stats(cx);
     }
 
-    /// B8: reload the visible kinds and mark the other cached lists stale.
-    pub(crate) fn refresh_visible(&mut self, cx: &mut Context<Self>) {
+    /// B8: reload the visible kinds and mark the other cached lists stale. Auto-refresh
+    /// skips the lists that are live (LU12).
+    pub(crate) fn refresh_visible(&mut self, auto: bool, cx: &mut Context<Self>) {
         let mut visible = self.visible_types();
         visible.extend(self.usage_types());
         // Usage U2: the open Node's pods reload too.
@@ -240,7 +245,13 @@ impl KubeHuman {
             self.load_custom_types(cx);
         }
         for r in visible {
-            self.load_list(r, cx);
+            if !(auto && self.list_state(&r).is_some_and(|l| l.live.is_open())) {
+                self.load_list(r, cx);
+            }
+        }
+        // V7: disk usage follows a pods load; with pods live there is none.
+        if auto && self.page == Page::Volumes {
+            self.refresh_volume_stats(cx);
         }
     }
 
@@ -339,6 +350,7 @@ impl KubeHuman {
         };
         let l = st.lists.entry(res.clone()).or_default();
         let keep = l.loaded && l.error.is_none();
+        l.live.reload(keep);
         l.incoming = keep.then(Vec::new);
         if !keep {
             l.items.clear();
@@ -406,6 +418,10 @@ impl KubeHuman {
                 }
                 sort(&mut l.items);
             }
+            ListEvent::Listed(c) => {
+                l.live.listed(c);
+                return;
+            }
             ListEvent::NoAccess(ns) => l.no_access.push(ns),
             ListEvent::Warning(w) => l.warnings.push(w),
             ListEvent::Failed(e) => {
@@ -418,9 +434,22 @@ impl KubeHuman {
             ListEvent::Done => {
                 l.loading = false;
                 l.loaded = true;
+                l.live
+                    .loaded(l.update_failed.is_none() && l.error.is_none());
+                let mut gone = None;
                 match l.incoming.take() {
                     Some(mut next) if l.update_failed.is_none() => {
                         sort(&mut next);
+                        // LU7: the open object may have gone since the last load. A list
+                        // that's incomplete, or of another scope, can't tell.
+                        if l.warnings.is_empty()
+                            && l.no_access.is_empty()
+                            && l.scope == l.pending_scope
+                            && let Some(o) = self.browse_open.as_ref().filter(|o| o.res == *res)
+                            && !next.iter().any(|i| i.key() == o.key)
+                        {
+                            gone = l.items.iter().find(|i| i.key() == o.key).cloned();
+                        }
                         l.items = next;
                         l.scope = l.pending_scope.clone();
                         l.fetched_at = Some(now_unix());
@@ -429,8 +458,12 @@ impl KubeHuman {
                     None if l.error.is_none() => l.fetched_at = Some(now_unix()),
                     None => {}
                 }
+                if self.context.as_deref() == Some(ctx) {
+                    self.note_deleted(res, gone);
+                }
                 // A Pod opened before its list arrived can start its logs now.
                 self.sync_open(cx);
+                self.sync_live(cx);
                 // V7: claims and pods are in, so ask the nodes.
                 self.sync_volume_stats(cx);
             }
@@ -464,14 +497,12 @@ impl KubeHuman {
 
     /// B8: the top bar status for a browse page.
     pub(crate) fn browse_status(&self) -> Option<PageStatus> {
-        if !self.page.is_browse() {
-            return None;
-        }
-        let lists: Vec<&ListState> = self
-            .visible_types()
-            .iter()
-            .filter_map(|r| self.list_state(r))
-            .collect();
+        let types = match self.page {
+            Page::TopPods => vec![ResType::pods()],
+            p if p.is_browse() => self.visible_types(),
+            _ => return None,
+        };
+        let lists: Vec<&ListState> = types.iter().filter_map(|r| self.list_state(r)).collect();
         if lists.is_empty() {
             return None;
         }
@@ -484,7 +515,14 @@ impl KubeHuman {
                 .iter()
                 .map(|l| l.fetched_at)
                 .collect::<Option<Vec<_>>>()
-                .and_then(|v| v.into_iter().min()),
+                .and_then(|v| {
+                    // LU5: a quiet live list is as current as the page's latest news.
+                    if lists.iter().all(|l| l.live.is_open()) {
+                        v.into_iter().max()
+                    } else {
+                        v.into_iter().min()
+                    }
+                }),
         })
     }
 
@@ -507,6 +545,7 @@ impl KubeHuman {
         let open = BrowseOpen { res, key };
         if self.browse_open.as_ref() != Some(&open) {
             self.selection = None;
+            self.deleted = None;
             self.browse_open = Some(open);
             self.detail_scroll
                 .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
@@ -646,7 +685,7 @@ impl KubeHuman {
         obj: &RawObject,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if obj.kind != "Job" {
+        if obj.kind != "Job" || self.deleted_open().is_some() {
             return None;
         }
         let pods = self.list_state(&ResType::pods())?;
@@ -770,6 +809,7 @@ impl KubeHuman {
             out = out.child(ui::label(t, *section).mt(px(6.)));
             let mut any = false;
             for (i, (sec, caption, cmd, run)) in rows.iter().enumerate() {
+                let run = run.as_ref().filter(|_| self.deleted_open().is_none());
                 if sec != section {
                     continue;
                 }
@@ -779,7 +819,7 @@ impl KubeHuman {
                     i,
                     caption.clone(),
                     cmd.clone(),
-                    run.clone(),
+                    run.cloned(),
                     obj,
                     cx,
                 ));
@@ -917,6 +957,10 @@ impl KubeHuman {
 
     pub(crate) fn opened(&self) -> Option<(ResType, Arc<RawObject>)> {
         let open = self.browse_open.as_ref()?;
+        // LU7: a deleted object keeps its last state on screen.
+        if let Some(obj) = self.deleted_open() {
+            return Some((open.res.clone(), obj.clone()));
+        }
         let found = |items: &[Arc<RawObject>]| items.iter().find(|o| o.key() == open.key).cloned();
         let obj = self
             .list_state(&open.res)
@@ -1543,6 +1587,8 @@ impl KubeHuman {
             .unwrap_or("")
             .to_string();
 
+        // LU7: its last state stays readable, but nothing can be done to it.
+        let deleted = self.deleted_open().is_some();
         let header = div()
             .flex()
             .flex_col()
@@ -1581,16 +1627,21 @@ impl KubeHuman {
                     // Logs L14.
                     .children(self.job_logs_button(t, obj, cx))
                     // Manage M12, M13 (Edit YAML is in the YAML tab).
-                    .children(self.browse_open.as_ref().and_then(|o| {
-                        self.header_actions(
-                            t,
-                            &o.res,
-                            obj.namespace.clone(),
-                            obj.name.clone(),
-                            false,
-                            cx,
-                        )
-                    })),
+                    .children(
+                        self.browse_open
+                            .as_ref()
+                            .filter(|_| !deleted)
+                            .and_then(|o| {
+                                self.header_actions(
+                                    t,
+                                    &o.res,
+                                    obj.namespace.clone(),
+                                    obj.name.clone(),
+                                    false,
+                                    cx,
+                                )
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -1599,6 +1650,17 @@ impl KubeHuman {
                     .gap(px(10.))
                     .text_size(px(12.))
                     .text_color(t.muted)
+                    .when(deleted, |d| {
+                        d.child(
+                            div()
+                                .id("detail-deleted")
+                                .flex_none()
+                                .tooltip(ui::tip(
+                                    "No longer in the cluster. This is its last state.",
+                                ))
+                                .child(ui::badge("Deleted", t.danger, t.hover)),
+                        )
+                    })
                     .child({
                         let status = browse::row_status(obj);
                         let tip = status.text.clone();
@@ -1731,7 +1793,7 @@ impl KubeHuman {
                             .children(
                                 self.browse_open
                                     .as_ref()
-                                    .filter(|o| o.res.yaml_editable())
+                                    .filter(|o| o.res.yaml_editable() && !deleted)
                                     .map(|o| {
                                         let (res, ns, name) = (
                                             o.res.clone(),
@@ -1860,15 +1922,21 @@ impl KubeHuman {
                 ]
                 .contains(r)
             });
+        let deleted = self.deleted_open().is_some();
         for s in sum.sections {
             let images = s.title == "Images";
             let rows: Vec<AnyElement> = s
                 .rows
                 .into_iter()
                 .enumerate()
-                .map(|(i, (k, v))| match image_res.as_ref().filter(|_| images) {
-                    Some(res) => self.image_row(t, res, obj, key, i, k, v, &mut row, cx),
-                    None => row(self, k, v, cx),
+                .map(|(i, (k, v))| {
+                    match image_res.as_ref().filter(|res| {
+                        // LU7, LU8: no new edit once it's deleted, but an open one stays.
+                        images && (!deleted || self.editing_image(res, key, &k).is_some())
+                    }) {
+                        Some(res) => self.image_row(t, res, obj, key, i, k, v, &mut row, cx),
+                        None => row(self, k, v, cx),
+                    }
                 })
                 .collect();
             blocks.push(

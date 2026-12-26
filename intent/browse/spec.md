@@ -66,7 +66,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
 
 ### Loading
 - **B7.** A page's kinds load when it's first opened, and stay cached per context.
-- **B8.** Auto-refresh (R15) reloads the snapshot and the visible page's kinds; Refresh reloads more (B12). Other cached pages are marked stale and reload when next opened. The update time (R15) is the visible page's data time.
+- **B8.** Auto-refresh (R15) reloads the snapshot and the visible page's kinds that aren't live ([LU12](../live-updates/spec.md)); Refresh reloads more (B12). Other cached pages are marked stale and reload when next opened. The update time (R15) is the visible page's data time.
 - **B9.** A 403 on a list shows "No access" in that list. Cluster-scoped kinds (Nodes, custom resource types) have no per-namespace fallback.
 - **B12.** The Refresh icon and ⌘R reload the snapshot and the visible page first, then every other B1 page's kind except Built-in and Custom resources, with their child kinds and metrics. Secrets still wait for [R16](../spec.md). Auto-refresh reloads only the visible page (B8). The icon spins and ignores clicks until all of it is done.
 - **B13.** Loading shows a spinner: in place of a sidebar item's count while its kind loads, above "Loading…" notes in panes, and in place of the bottom bar's status dot during a first load.

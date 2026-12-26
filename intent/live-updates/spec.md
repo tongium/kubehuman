@@ -1,6 +1,6 @@
 # Spec: live updates
 
-From: [intent.md](./intent.md). Status: draft for product owner review; not built yet. Extends [../spec.md](../spec.md) and [../browse/spec.md](../browse/spec.md); their rules still apply.
+From: [intent.md](./intent.md). Status: draft for product owner review. Phase 1 (LU1) is built; phase 2 isn't. Extends [../spec.md](../spec.md) and [../browse/spec.md](../browse/spec.md); their rules still apply.
 
 ## Requirements
 
@@ -26,13 +26,13 @@ From: [intent.md](./intent.md). Status: draft for product owner review; not buil
 
   | State | Shown |
   |---|---|
-  | Live | `Live`; the time is when the page was last known current |
+  | Live | `Live`; the time is the cluster's latest news for the page, at least about once a minute |
   | Connection lost | `Reconnecting…` in the warn colour; the time stays at the last known current moment |
-  | Some of the page's lists can't be live | `Partly live`; hover names them and why |
+  | Some of the page can't be live (a refused list, or usage: LU2) | `Partly live`; hover says what and why |
   | None can | no `Live`; hovering the time says why |
   | Turned off | as today |
 
-- **LU6.** An update keeps the scroll position, expanded rows, the open object and its tab. A text selection (R17) stays unless its own text changed. The YAML tab updates in place.
+- **LU6.** An update keeps the scroll position, expanded rows, the open object and its tab. A text selection (R17) stays unless its own text changed. The YAML tab updates in place. Ages keep counting.
 - **LU7.** If the open object is deleted, its detail stays, marked **Deleted**, with its actions disabled, until the user opens something else.
 - **LU8.** An open editor or confirm dialog never changes. Saving over a newer version still fails as in [M6](../manage/spec.md).
 
@@ -51,12 +51,12 @@ From: [intent.md](./intent.md). Status: draft for product owner review; not buil
   - Uses the clients with no read timeout (as logs do): the normal 60s one would cut a quiet watch. Each watch asks the server to end after 290s, then resumes. If it's still open 5s after that, the connection counts as dead.
   - It refuses core `secrets`, as the browse list does (B4).
   - Dropping the receiver stops the watch.
-- **Apply** (`kh-core::live`): a pure function that applies added, changed and deleted objects to a sorted list by namespace and name. Unit-tested, including repeated and out-of-order events.
-- **Batching:** events are applied at most every 250ms, so a busy cluster doesn't redraw per event. The search index (phase 2) rebuilds at most once a second, off the UI thread.
+- **Apply** (`kh-core::live`): a pure function that applies added, changed and deleted objects to a sorted list by namespace and name. Unit-tested, including repeated events.
+- **Batching:** each watch passes on its events at most every 250ms, so a busy cluster doesn't redraw per event. The search index (phase 2) rebuilds at most once a second, off the UI thread.
 - **Stale results:** events carry the list's generation (browse → Design), so events from an older load are dropped.
 - **Sleep:** the one-second ticker sees the wall clock jump by more than 30s and restarts the watches.
 - **Snapshot (phase 2):** non-secret kinds get the same list-then-watch, converted to the snapshot's slim records.
-- **Tests:** `kh-kube` tests drive a mock API server through: resume, 410, 403, an unsupported kind, a dropped connection and cancelling.
+- **Tests:** `kh-kube` tests drive a mock API server through: resume, 410, 403, an unsupported kind, a dropped connection, a silent one, and Secrets refused.
 
 ## How each intent constraint is met
 | Constraint | How |
