@@ -82,4 +82,4 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
 - A standalone Pods page (Pods are reached through owners, Top pods and IP search).
 - Kind-specific summaries for B14 types beyond DaemonSet status; they show the generic Summary and YAML.
 - Port forward: [../port-forward/spec.md](../port-forward/spec.md). Exec: [../exec/spec.md](../exec/spec.md). Pod logs: [../logs/spec.md](../logs/spec.md).
-- Live watching. Carried forward from the parent spec.
+- Live watching: [../live-updates/spec.md](../live-updates/spec.md).

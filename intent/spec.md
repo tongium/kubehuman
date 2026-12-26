@@ -8,7 +8,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review.
 - search config;
 - filter by namespace.
 
-Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find by name](./name-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md), [Homebrew bottles](./homebrew-bottles/spec.md), [manage](./manage/spec.md), [port forward](./port-forward/spec.md), [shell](./exec/spec.md), [change image](./set-image/spec.md), [rollout watch](./rollout-watch/spec.md), [product site](./site/spec.md).
+Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find by name](./name-search/spec.md), [pod logs](./logs/spec.md), [resource usage](./usage/spec.md), [keyboard and menus](./keyboard/spec.md), [cluster info](./cluster-info/spec.md), [volumes](./volumes/spec.md), [CronJob timeline](./cron-timeline/spec.md), [Homebrew bottles](./homebrew-bottles/spec.md), [manage](./manage/spec.md), [port forward](./port-forward/spec.md), [shell](./exec/spec.md), [change image](./set-image/spec.md), [rollout watch](./rollout-watch/spec.md), [live updates](./live-updates/spec.md) (draft, not built), [product site](./site/spec.md).
 
 ## Requirements
 
@@ -111,7 +111,7 @@ Features: [browse](./browse/spec.md), [find by IP](./ip-search/spec.md), [find b
 | Secret value search | Allowed, behind a toggle that's off by default, with matches masked (R10). |
 | Multi-cluster search | Not in v1. Carried forward. |
 | Pod logs | Added after v1: [logs/spec.md](./logs/spec.md). |
-| Live updates | Snapshot plus Refresh (R15). Watching for live updates is carried forward. |
+| Live updates | Snapshot plus Refresh (R15). Watching for live updates: [live-updates/spec.md](./live-updates/spec.md) (draft, not built). |
 | Browse resources | [browse/spec.md](./browse/spec.md). |
 
 ## Areas of concern
