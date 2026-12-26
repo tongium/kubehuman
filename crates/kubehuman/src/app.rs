@@ -187,6 +187,10 @@ pub struct KubeHuman {
     // Browse pages.
     pub(crate) list_seq: u64,
     pub(crate) browse_open: Option<BrowseOpen>,
+    /// LU7: the open object's last state, once the cluster has deleted it.
+    pub(crate) deleted: Option<(ResType, Arc<kh_core::browse::RawObject>)>,
+    /// Wall clock of the last tick, to notice the Mac slept (LU10).
+    pub(crate) last_tick: i64,
     pub(crate) expanded: HashSet<String>,
     /// R11a: Used by lists shown in full, keyed by where they're shown and whose.
     pub(crate) used_by_open: HashSet<String>,
@@ -320,6 +324,7 @@ impl KubeHuman {
                     .update(cx, |this, cx| {
                         // Rollout-watch RW2: every second, even while a popover is open.
                         this.rollout_tick(cx);
+                        this.live_tick(cx);
                         this.auto_refresh_tick(cx)
                     })
                     .is_err()
@@ -367,6 +372,8 @@ impl KubeHuman {
             page: Page::ConfigMaps,
             list_seq: 0,
             browse_open: None,
+            deleted: None,
+            last_tick: now_unix(),
             expanded: HashSet::new(),
             used_by_open: HashSet::new(),
             custom_type: None,
@@ -477,6 +484,7 @@ impl KubeHuman {
         self.store_open = None;
         self.search_open = None;
         self.browse_open = None;
+        self.deleted = None;
         self.links = LinkHistory::default();
         self.expanded.clear();
         self.custom_type = None;
@@ -524,6 +532,14 @@ impl KubeHuman {
 
     /// R15: re-fetch the current context.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        // LU9: a list the user may not watch gets another try.
+        if let Some(st) = self.state_mut() {
+            st.lists.values_mut().for_each(|l| l.live.unblock());
+        }
+        self.refresh_with(false, cx);
+    }
+
+    fn refresh_with(&mut self, auto: bool, cx: &mut Context<Self>) {
         let (Some(ctx), Some(configs)) = (self.context.clone(), self.configs.clone()) else {
             return;
         };
@@ -570,7 +586,7 @@ impl KubeHuman {
             }
         }));
         self.run_search(cx);
-        self.refresh_visible(cx);
+        self.refresh_visible(auto, cx);
         cx.notify();
     }
 
@@ -586,7 +602,7 @@ impl KubeHuman {
     /// Auto-refresh: the visible page only. Ignored while a refresh runs.
     pub fn request_refresh(&mut self, cx: &mut Context<Self>) {
         if !self.is_refreshing() {
-            self.refresh(cx);
+            self.refresh_with(true, cx);
         }
     }
 
@@ -641,6 +657,14 @@ impl KubeHuman {
     pub fn set_refresh_interval(&mut self, secs: u64, cx: &mut Context<Self>) {
         self.settings.refresh_secs = secs;
         self.settings.save();
+        cx.notify();
+    }
+
+    /// LU4.
+    pub fn toggle_live(&mut self, cx: &mut Context<Self>) {
+        self.settings.live_off = !self.settings.live_off;
+        self.settings.save();
+        self.sync_live(cx);
         cx.notify();
     }
 

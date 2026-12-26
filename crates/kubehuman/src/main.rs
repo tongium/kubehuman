@@ -11,6 +11,7 @@ mod forward;
 mod info;
 mod input;
 mod keys;
+mod live;
 mod logs;
 mod manage;
 mod nav;
