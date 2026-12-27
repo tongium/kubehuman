@@ -588,6 +588,11 @@ impl KubeHuman {
     /// A slim status bar: the full context and cluster names, load state, last update.
     fn render_bottombar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.status_line(t);
+        let live = self.live_status();
+        let why_not = live
+            .as_ref()
+            .filter(|l| l.label.is_none())
+            .and_then(|l| l.tip.clone());
         let info = self.context.as_ref().and_then(|name| {
             self.configs
                 .as_ref()
@@ -686,6 +691,17 @@ impl KubeHuman {
                         .child(status.text),
                 )
             })
+            // LU5: whether the page follows the cluster.
+            .when_some(live, |d, live| {
+                d.children(live.label.map(|label| {
+                    div()
+                        .id("bottom-live")
+                        .flex_none()
+                        .text_color(if live.warn { t.warn } else { t.success })
+                        .when_some(live.tip, |d, tip| d.tooltip(ui::tip_text(tip)))
+                        .child(label)
+                }))
+            })
             // R15: just the time; hover for the full date and time.
             .when_some(status.at, |d, at| {
                 d.child(
@@ -696,7 +712,10 @@ impl KubeHuman {
                         .items_center()
                         .gap(px(4.))
                         .text_color(status.color)
-                        .tooltip(ui::tip_text(format!("Updated {}", full_time(at))))
+                        .tooltip(ui::tip_text(match why_not {
+                            Some(why) => format!("Updated {}\n{why}", full_time(at)),
+                            None => format!("Updated {}", full_time(at)),
+                        }))
                         .child(
                             gpui::svg()
                                 .path(ui::Icon::Clock.path())
@@ -1179,7 +1198,26 @@ impl KubeHuman {
             .px(px(18.))
             .pb(px(6.))
             .child(section("DATA"))
-            .child(row("Auto-refresh", "Re-fetch the snapshot in the background.").child(segmented))
+            .child(
+                row(
+                    "Live updates",
+                    "Follow changes on the open page as they happen. Not for Secrets.",
+                )
+                .child(
+                    div()
+                        .id("live-updates")
+                        .cursor_pointer()
+                        .child(ui::checkbox(t, !self.settings.live_off))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
+                ),
+            )
+            .child(
+                row(
+                    "Auto-refresh",
+                    "Re-fetch what isn't live in the background.",
+                )
+                .child(segmented),
+            )
             .child(ui::divider(t))
             .child(section("CLIPBOARD"))
             .child(

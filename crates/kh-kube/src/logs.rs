@@ -14,8 +14,6 @@ use crate::{Backend, KubeConfigs};
 pub const LIMIT_BYTES: i64 = 10 * 1024 * 1024;
 /// Lines are sent in batches of whatever has arrived, up to this many.
 const BATCH: usize = 500;
-/// How often a stream checks whether its receiver was dropped.
-const CANCEL_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct LogRequest {
@@ -65,7 +63,7 @@ impl Backend {
             // relied on to notice the receiver is gone; watch for it directly.
             let res = tokio::select! {
                 res = work => res,
-                () = receiver_gone(&tx) => return,
+                () = crate::receiver_gone(&tx) => return,
             };
             if let Err(e) = res {
                 let _ = tx.unbounded_send(LogEvent::Failed(e));
@@ -73,13 +71,6 @@ impl Backend {
             let _ = tx.unbounded_send(LogEvent::Done);
         });
         rx
-    }
-}
-
-/// Resolves once the receiver is dropped (the view closed or switched logs).
-async fn receiver_gone(tx: &mpsc::UnboundedSender<LogEvent>) {
-    while !tx.is_closed() {
-        tokio::time::sleep(CANCEL_POLL).await;
     }
 }
 
@@ -157,6 +148,7 @@ async fn stream_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CANCEL_POLL, receiver_gone};
 
     #[tokio::test(start_paused = true)]
     async fn stream_stops_when_receiver_dropped() {

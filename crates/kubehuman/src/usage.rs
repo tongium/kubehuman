@@ -213,7 +213,7 @@ impl KubeHuman {
                 items.extend(v.into_iter().map(Arc::new));
             }
             ListEvent::NoAccess(_) if is_pods => n.no_access = true,
-            ListEvent::NoAccess(_) | ListEvent::Warning(_) => {}
+            ListEvent::NoAccess(_) | ListEvent::Warning(_) | ListEvent::Listed(_) => {}
             ListEvent::Failed(e) => *error = Some(e),
             ListEvent::Done => {
                 *loading = false;

@@ -10,11 +10,14 @@ use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind, ListParams};
 use tokio::sync::Semaphore;
 
 use crate::error::{self, ErrorKind, KhError};
+use crate::watch::{Cursor, Part};
 use crate::{Backend, KubeConfigs, MAX_IN_FLIGHT, PAGE_SIZE};
 
 #[derive(Debug)]
 pub enum ListEvent {
     Items(Vec<RawObject>),
+    /// One list finished: where a watch on it starts (live updates).
+    Listed(Cursor),
     /// A 403 for one namespace, or `*` for a cluster-wide list (B9).
     NoAccess(String),
     Warning(KhError),
@@ -117,6 +120,7 @@ async fn run_list(client: Client, req: ListRequest, tx: Tx) -> Result<(), KhErro
     if !req.res.namespaced {
         return match list_streamed(
             Api::all_with(client, &ar),
+            None,
             &ar,
             req.field_selector.as_deref(),
             &tx,
@@ -136,6 +140,7 @@ async fn run_list(client: Client, req: ListRequest, tx: Tx) -> Result<(), KhErro
         NamespaceScope::Selected(set) => set.iter().cloned().collect(),
         NamespaceScope::All => match list_streamed(
             Api::all_with(client.clone(), &ar),
+            None,
             &ar,
             req.field_selector.as_deref(),
             &tx,
@@ -161,6 +166,7 @@ async fn run_list(client: Client, req: ListRequest, tx: Tx) -> Result<(), KhErro
             let _permit = sem.acquire_owned().await;
             match list_streamed(
                 Api::namespaced_with(client, &ns, &ar),
+                Some(ns.clone()),
                 &ar,
                 fs.as_deref(),
                 &tx,
@@ -185,14 +191,17 @@ async fn run_list(client: Client, req: ListRequest, tx: Tx) -> Result<(), KhErro
     Ok(())
 }
 
-/// Paginated `list`, sending each page as it arrives.
+/// Paginated `list`, sending each page as it arrives, then where the list ended.
 async fn list_streamed(
     api: Api<DynamicObject>,
+    part: Part,
     ar: &ApiResource,
     field_selector: Option<&str>,
     tx: &Tx,
 ) -> Result<(), kube::Error> {
     let mut token: Option<String> = None;
+    // Every page is of the same moment, so the first one's version covers them all.
+    let mut version: Option<String> = None;
     loop {
         let mut lp = ListParams::default().limit(PAGE_SIZE);
         if let Some(t) = &token {
@@ -203,6 +212,7 @@ async fn list_streamed(
         }
         let page = api.list(&lp).await?;
         token = page.metadata.continue_.clone().filter(|t| !t.is_empty());
+        version = version.or(page.metadata.resource_version.clone());
         let items: Vec<RawObject> = page
             .items
             .into_iter()
@@ -213,6 +223,9 @@ async fn list_streamed(
             return Ok(()); // receiver gone: cancelled
         }
         if token.is_none() {
+            if let Some(version) = version.filter(|v| !v.is_empty()) {
+                send(tx, ListEvent::Listed(Cursor { part, version }));
+            }
             return Ok(());
         }
     }

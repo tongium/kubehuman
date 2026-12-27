@@ -60,6 +60,16 @@ impl KubeHuman {
         }
     }
 
+    /// U2, V7: auto-refresh while the pods are live, so they don't reload themselves.
+    pub(crate) fn refresh_volume_stats(&mut self, cx: &mut Context<Self>) {
+        let pods_live = self
+            .list_state(&ResType::pods())
+            .is_some_and(|l| l.live.is_open());
+        if pods_live && self.current_stats().is_none_or(|v| !v.loading) {
+            self.load_volume_stats(cx);
+        }
+    }
+
     fn load_volume_stats(&mut self, cx: &mut Context<Self>) {
         let (Some(ctx), Some(configs)) = (self.context.clone(), self.configs.clone()) else {
             return;

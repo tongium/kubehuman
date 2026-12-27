@@ -15,6 +15,8 @@ pub struct Settings {
     pub clear_clipboard: bool,
     /// R15: auto-refresh interval in seconds; 0 is off (the default).
     pub refresh_secs: u64,
+    /// LU4: live updates are on unless turned off here.
+    pub live_off: bool,
     /// Column widths in points, set by dragging their edges.
     pub columns: Columns,
     /// Spec UI: closing the window leaves the app in the Dock instead of quitting.
