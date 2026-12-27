@@ -330,6 +330,7 @@ impl KubeHuman {
     pub(crate) fn stop_lists(&mut self) {
         if let Some(st) = self.state_mut() {
             st.lists.values_mut().for_each(ListState::stop);
+            st.live.values_mut().for_each(|l| l.leave());
             if matches!(st.custom_types, CustomTypes::Loading { .. }) {
                 st.custom_types = CustomTypes::NotLoaded;
             }
@@ -1650,17 +1651,7 @@ impl KubeHuman {
                     .gap(px(10.))
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .when(deleted, |d| {
-                        d.child(
-                            div()
-                                .id("detail-deleted")
-                                .flex_none()
-                                .tooltip(ui::tip(
-                                    "No longer in the cluster. This is its last state.",
-                                ))
-                                .child(ui::badge("Deleted", t.danger, t.hover)),
-                        )
-                    })
+                    .when(deleted, |d| d.child(ui::deleted_badge(t)))
                     .child({
                         let status = browse::row_status(obj);
                         let tip = status.text.clone();

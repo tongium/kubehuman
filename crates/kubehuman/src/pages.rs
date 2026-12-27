@@ -11,7 +11,8 @@ use kh_core::value::binary_label;
 use kh_core::{ConfigValue, EnvSource, HitValue, Kind, ResourceRef, SearchIn};
 
 use crate::app::{KubeHuman, TextSelection};
-use crate::manage::Action;
+use crate::live::Stored;
+use crate::manage::{Action, EditTarget};
 use crate::settings::Column;
 use crate::theme::{MONO, Theme};
 use crate::ui::{self, ButtonKind};
@@ -707,6 +708,9 @@ impl KubeHuman {
             return div().into_any_element();
         };
         let r = open.resource.clone();
+        // LU7: a deleted object keeps its last state on screen, but nothing can be done to it.
+        let ghost = self.deleted_stored();
+        let deleted = ghost.is_some();
         // Value scroll handles belong to the open resource; drop the rest.
         let prefix = field_id(&r, "");
         self.value_scroll
@@ -718,6 +722,7 @@ impl KubeHuman {
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut meta: Vec<String> = vec![r.namespace.clone()];
         let mut extra: Option<AnyElement> = None;
+        let mut config_keys: Vec<String> = Vec::new();
         let key_name = |i: usize, name: &str, cx: &mut Context<Self>| {
             let field = field_id(&r, &format!("key:{name}"));
             self.selectable_label(t, ("key-name", i), field, name.to_string(), cx)
@@ -810,9 +815,14 @@ impl KubeHuman {
                 }
             }
             Kind::ConfigMap => {
-                let Some(c) = snap.config_map(&r) else {
+                let found = match ghost {
+                    Some(Stored::ConfigMap(c)) => Some(c),
+                    _ => snap.config_map(&r),
+                };
+                let Some(c) = found else {
                     return self.missing_detail(t, &r, cx);
                 };
+                config_keys = c.data.iter().map(|(k, _)| k.clone()).collect();
                 meta.push(keys_label(c.data.len()));
                 if let Some(at) = c.created {
                     meta.push(age(at, now));
@@ -846,7 +856,8 @@ impl KubeHuman {
                     };
                     let k = key.clone();
                     let (er, ek) = (r.clone(), key.clone());
-                    let can_edit = matches!(value, ConfigValue::Text(_)) && editing.is_none();
+                    let can_edit =
+                        matches!(value, ConfigValue::Text(_)) && editing.is_none() && !deleted;
                     let delete = Action::DeleteKey {
                         r: r.clone(),
                         key: key.clone(),
@@ -864,7 +875,8 @@ impl KubeHuman {
                                         .into_any_element()
                                 }),
                                 // Manage M8b.
-                                editing.is_none().then(|| delete_button(t, i, delete, cx)),
+                                (editing.is_none() && !deleted)
+                                    .then(|| delete_button(t, i, delete, cx)),
                                 copy.map(|text| {
                                     ui::icon_button(t, ("copy", i), ui::Icon::Copy, "Copy value")
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -878,7 +890,11 @@ impl KubeHuman {
                 }
             }
             _ => {
-                let Some(w) = snap.workload(&r) else {
+                let found = match ghost {
+                    Some(Stored::Workload(w)) => Some(w),
+                    _ => snap.workload(&r),
+                };
+                let Some(w) = found else {
                     return self.missing_detail(t, &r, cx);
                 };
                 meta.push(format!(
@@ -967,6 +983,20 @@ impl KubeHuman {
             }
         }
 
+        // LU8: the key being edited was deleted; its editor stays, so the text isn't lost.
+        if let Some((session, key)) = self.edit.as_ref().and_then(|e| match &e.target {
+            EditTarget::Key(er, Some(k)) if *er == r && r.kind == Kind::ConfigMap => Some((e, k)),
+            _ => None,
+        }) && !config_keys.contains(key)
+        {
+            let el = self.render_key_edit(t, session, cx);
+            let name = div().child(key.clone()).into_any_element();
+            rows.insert(
+                0,
+                key_row(t, ("key-gone", 0), name, true, el).into_any_element(),
+            );
+        }
+
         if rows.is_empty() {
             rows.push(
                 div()
@@ -993,6 +1023,7 @@ impl KubeHuman {
                         .child(ui::label(t, "NEW KEY"))
                         .child(self.render_key_edit(t, session, cx))
                         .into_any_element(),
+                    None if deleted => div().into_any_element(),
                     None => {
                         let ar = r.clone();
                         div()
@@ -1051,16 +1082,21 @@ impl KubeHuman {
                         ),
                     )
                     // Manage M4, M12, M13.
-                    .children(kh_core::browse::ResType::for_kind(r.kind).and_then(|res| {
-                        self.header_actions(
-                            t,
-                            &res,
-                            Some(r.namespace.clone()),
-                            r.name.clone(),
-                            true,
-                            cx,
-                        )
-                    })),
+                    .when(deleted, |d| d.child(ui::deleted_badge(t)))
+                    .children(
+                        kh_core::browse::ResType::for_kind(r.kind)
+                            .filter(|_| !deleted)
+                            .and_then(|res| {
+                                self.header_actions(
+                                    t,
+                                    &res,
+                                    Some(r.namespace.clone()),
+                                    r.name.clone(),
+                                    true,
+                                    cx,
+                                )
+                            }),
+                    ),
             )
             .child(
                 div()

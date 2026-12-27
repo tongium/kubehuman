@@ -139,6 +139,32 @@ pub struct CtxState {
     /// Browse B7: lists loaded per kind.
     pub lists: HashMap<ResType, ListState>,
     pub custom_types: CustomTypes,
+    /// Live updates: following the snapshot's kinds as they change.
+    pub(crate) live: HashMap<ResType, crate::live::ListLive>,
+    /// The scope `snapshot` was listed with, and the one of the fetch in flight.
+    pub(crate) snapshot_scope: Option<NamespaceScope>,
+    pending_scope: Option<NamespaceScope>,
+    /// What the fetch in flight leaves as it is.
+    pub(crate) kept: Kept,
+    /// LU5: when this page's snapshot kinds were last known current.
+    pub(crate) live_at: Option<(Page, i64)>,
+}
+
+/// The part of a snapshot a partial fetch leaves out and keeps.
+#[derive(Default)]
+pub struct Kept {
+    pub kinds: Vec<ResType>,
+    pub secrets: bool,
+}
+
+/// What a refresh loads.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Reload {
+    All,
+    /// Auto-refresh: what isn't live (LU12).
+    Auto,
+    /// Snapshot kinds whose watch lost its history, and nothing else.
+    Only(Vec<ResType>),
 }
 
 impl CtxState {
@@ -189,6 +215,10 @@ pub struct KubeHuman {
     pub(crate) browse_open: Option<BrowseOpen>,
     /// LU7: the open object's last state, once the cluster has deleted it.
     pub(crate) deleted: Option<(ResType, Arc<kh_core::browse::RawObject>)>,
+    /// The same for a ConfigMap or a workload from the snapshot.
+    pub(crate) deleted_stored: Option<crate::live::Stored>,
+    /// Live changes the search results don't show yet.
+    pub(crate) search_due: bool,
     /// Wall clock of the last tick, to notice the Mac slept (LU10).
     pub(crate) last_tick: i64,
     pub(crate) expanded: HashSet<String>,
@@ -373,6 +403,8 @@ impl KubeHuman {
             list_seq: 0,
             browse_open: None,
             deleted: None,
+            deleted_stored: None,
+            search_due: false,
             last_tick: now_unix(),
             expanded: HashSet::new(),
             used_by_open: HashSet::new(),
@@ -485,6 +517,7 @@ impl KubeHuman {
         self.search_open = None;
         self.browse_open = None;
         self.deleted = None;
+        self.deleted_stored = None;
         self.links = LinkHistory::default();
         self.expanded.clear();
         self.custom_type = None;
@@ -517,6 +550,11 @@ impl KubeHuman {
                     attempted_at: 0,
                     lists: HashMap::new(),
                     custom_types: CustomTypes::NotLoaded,
+                    live: HashMap::new(),
+                    snapshot_scope: None,
+                    pending_scope: None,
+                    kept: Kept::default(),
+                    live_at: None,
                 },
             );
         }
@@ -535,11 +573,12 @@ impl KubeHuman {
         // LU9: a list the user may not watch gets another try.
         if let Some(st) = self.state_mut() {
             st.lists.values_mut().for_each(|l| l.live.unblock());
+            st.live.values_mut().for_each(|l| l.unblock());
         }
-        self.refresh_with(false, cx);
+        self.refresh_with(Reload::All, cx);
     }
 
-    fn refresh_with(&mut self, auto: bool, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_with(&mut self, what: Reload, cx: &mut Context<Self>) {
         let (Some(ctx), Some(configs)) = (self.context.clone(), self.configs.clone()) else {
             return;
         };
@@ -552,7 +591,29 @@ impl KubeHuman {
             self.selection = None;
         }
         let Some(st) = self.state_mut() else { return };
-        let include_secrets = !st.secrets_skipped();
+        let only = matches!(what, Reload::Only(_));
+        let kept = match &what {
+            _ if !keep => Kept::default(),
+            Reload::All => Kept::default(),
+            Reload::Auto => Kept {
+                kinds: st.live_kinds(),
+                secrets: false,
+            },
+            // LU2: Secrets aren't read again just because another kind has to be.
+            Reload::Only(kinds) => Kept {
+                kinds: crate::live::stored_types(Page::Search)
+                    .into_iter()
+                    .filter(|r| !kinds.contains(r))
+                    .collect(),
+                secrets: true,
+            },
+        };
+        let include_secrets = !st.secrets_skipped() && !kept.secrets;
+        for r in crate::live::stored_types(Page::Search) {
+            if !kept.kinds.contains(&r) {
+                st.live.entry(r).or_default().reload(keep);
+            }
+        }
         let fresh = Snapshot {
             namespaces: st.snapshot.namespaces.clone(),
             ..Default::default()
@@ -567,13 +628,18 @@ impl KubeHuman {
         st.loading = true;
         st.error = None;
         st.refresh_failed = None;
-        st.attempted_at = now_unix();
-        st.warnings.clear();
+        if !only {
+            st.attempted_at = now_unix();
+            st.warnings.clear();
+        }
+        st.pending_scope = Some(st.scope.clone());
         let req = FetchRequest {
             context: ctx,
             scope: st.scope.clone(),
             include_secrets,
+            skip: kept.kinds.clone(),
         };
+        st.kept = kept;
         let mut rx = self.backend.fetch(&configs, req);
         self.fetch_task = Some(cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
@@ -586,7 +652,9 @@ impl KubeHuman {
             }
         }));
         self.run_search(cx);
-        self.refresh_visible(auto, cx);
+        if !only {
+            self.refresh_visible(what == Reload::Auto, cx);
+        }
         cx.notify();
     }
 
@@ -602,7 +670,7 @@ impl KubeHuman {
     /// Auto-refresh: the visible page only. Ignored while a refresh runs.
     pub fn request_refresh(&mut self, cx: &mut Context<Self>) {
         if !self.is_refreshing() {
-            self.refresh_with(true, cx);
+            self.refresh_with(Reload::Auto, cx);
         }
     }
 
@@ -722,6 +790,8 @@ impl KubeHuman {
         if generation != self.generation {
             return;
         }
+        // LU7: the open object may be gone from what this fetch brings.
+        let open = self.open_stored();
         let Some(st) = self.state_mut() else { return };
         // First loads stream in (R12); refreshes fill `incoming` and swap when done (R15).
         let streaming = st.incoming.is_none();
@@ -730,6 +800,7 @@ impl KubeHuman {
             None => &mut st.snapshot,
         };
         let mut data_changed = false;
+        let mut done = None;
         match ev {
             FetchEvent::Namespaces(n) => target.namespaces = n,
             FetchEvent::Secrets(v) => {
@@ -748,8 +819,16 @@ impl KubeHuman {
                 target.add_ips(v);
                 data_changed = streaming;
             }
+            FetchEvent::Listed(res, cursor) => {
+                st.live.entry(res).or_default().listed(cursor);
+                return;
+            }
             FetchEvent::NoAccess { namespace, what } => target.mark_no_access(namespace, what),
-            FetchEvent::Warning(w) => st.warnings.push(w),
+            FetchEvent::Warning(w) => {
+                if !st.warnings.contains(&w) {
+                    st.warnings.push(w)
+                }
+            }
             FetchEvent::Failed(e) => {
                 if streaming {
                     st.error = Some(e);
@@ -759,9 +838,26 @@ impl KubeHuman {
             }
             FetchEvent::Done => {
                 st.loading = false;
+                let kept = std::mem::take(&mut st.kept);
+                let ok = st.refresh_failed.is_none() && st.error.is_none();
+                for (r, l) in st.live.iter_mut() {
+                    if !kept.kinds.contains(r) {
+                        l.loaded(ok);
+                    }
+                }
+                let same_scope = st.snapshot_scope == st.pending_scope;
                 if let Some(mut next) = st.incoming.take() {
-                    if st.refresh_failed.is_none() {
-                        next.fetched_at = Some(now_unix());
+                    if ok {
+                        next.carry(&st.snapshot, &kept.kinds, kept.secrets);
+                        // The time also covers Secrets, so it stays if they weren't read.
+                        next.fetched_at = if kept.secrets {
+                            st.snapshot.fetched_at
+                        } else {
+                            Some(now_unix())
+                        };
+                        // An incomplete list, or one of another scope, can't tell.
+                        let sure = same_scope && st.warnings.is_empty();
+                        done = Some(sure && next.no_access.is_empty());
                         st.snapshot = next;
                     }
                 } else {
@@ -770,12 +866,19 @@ impl KubeHuman {
                         st.snapshot.fetched_at = Some(now_unix());
                     }
                 }
+                if ok {
+                    st.snapshot_scope = st.pending_scope.take();
+                }
                 data_changed = true;
             }
+        }
+        if let Some(sure) = done {
+            self.note_stored(open.filter(|_| sure));
         }
         if data_changed {
             self.run_search(cx);
         }
+        self.sync_live(cx);
         cx.notify();
     }
 
@@ -1093,6 +1196,7 @@ impl KubeHuman {
         } else {
             // R6: a new selection starts masked.
             *slot = Some(Open::new(r, key));
+            self.deleted_stored = None;
         }
         self.drop_stale_edit();
         self.scroll_detail_to_focus();
@@ -1132,6 +1236,7 @@ impl KubeHuman {
 
     fn detail_index(&self, r: &ResourceRef, key: &str) -> Option<usize> {
         let snap = self.snapshot()?;
+        // LU7: a deleted ConfigMap has no index; it opens at the top.
         match r.kind {
             Kind::Secret => snap.secret(r)?.data.iter().position(|(k, _)| k == key),
             Kind::ConfigMap => snap.config_map(r)?.data.iter().position(|(k, _)| k == key),
@@ -1284,6 +1389,7 @@ impl KubeHuman {
 
     /// Runs the search off the UI thread. If one is running, another run follows it.
     pub fn run_search(&mut self, cx: &mut Context<Self>) {
+        self.search_due = false;
         if self.search_running {
             self.search_pending = true;
             return;

@@ -28,5 +28,5 @@ pub use scope::NamespaceScope;
 pub use search::{
     Hit, HitValue, NameHit, SearchGroup, SearchIn, SearchQuery, SearchResults, search,
 };
-pub use snapshot::{Namespaces, Snapshot, UsageIndex};
+pub use snapshot::{Namespaces, SnapChange, Snapshot, UsageIndex};
 pub use value::SecretValue;

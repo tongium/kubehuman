@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use futures::channel::mpsc;
 use futures::{Stream, StreamExt};
+use kh_core::SnapChange;
 use kh_core::browse::{RawObject, ResType};
 use kh_core::live::Change;
 use kube::Client;
-use kube::api::{Api, ApiResource, DynamicObject, WatchEvent as ApiEvent, WatchParams};
+use kube::api::{Api, DynamicObject, WatchEvent as ApiEvent, WatchParams};
 use tokio::time::Instant;
 
 use crate::browse::api_resource;
@@ -35,14 +36,11 @@ pub struct WatchRequest {
 }
 
 #[derive(Debug)]
-pub enum WatchEvent {
+pub enum WatchEvent<C = Change> {
     /// Connected: what's on screen is current from here on.
     Open(Part),
     /// Changes in order, and where to resume. Empty when only the cursor moved.
-    Changes {
-        cursor: Cursor,
-        changes: Vec<Change>,
-    },
+    Changes { cursor: Cursor, changes: Vec<C> },
     /// The connection was lost; the watch retries by itself (LU10).
     Retrying { part: Part, error: KhError },
     /// The cluster no longer has the history since the cursor: list again.
@@ -51,7 +49,9 @@ pub enum WatchEvent {
     Blocked { part: Part, error: KhError },
 }
 
-type Tx = mpsc::UnboundedSender<WatchEvent>;
+type Tx<C> = mpsc::UnboundedSender<WatchEvent<C>>;
+/// Turns an object (deleted, if `true`) into the change it makes.
+type Map<C> = fn(&ResType, bool, DynamicObject) -> Option<C>;
 
 /// Spec Design → Watch, Batching.
 #[derive(Clone, Copy)]
@@ -86,6 +86,24 @@ impl Backend {
         configs: &KubeConfigs,
         req: WatchRequest,
     ) -> mpsc::UnboundedReceiver<WatchEvent> {
+        self.watch_as(configs, req, raw_change)
+    }
+
+    /// Follows one of the snapshot's lists (LU1).
+    pub fn watch_snapshot(
+        &self,
+        configs: &KubeConfigs,
+        req: WatchRequest,
+    ) -> mpsc::UnboundedReceiver<WatchEvent<SnapChange>> {
+        self.watch_as(configs, req, crate::convert::snap_change)
+    }
+
+    fn watch_as<C: Send + 'static>(
+        &self,
+        configs: &KubeConfigs,
+        req: WatchRequest,
+        map: Map<C>,
+    ) -> mpsc::UnboundedReceiver<WatchEvent<C>> {
         let (tx, rx) = mpsc::unbounded();
         let kubeconfig = (*configs.config).clone();
         // No read timeout: a quiet watch would be cut off.
@@ -93,7 +111,7 @@ impl Backend {
         self.runtime.spawn(async move {
             let work = async {
                 match crate::cached_stream_client(&clients, kubeconfig, &req.context).await {
-                    Ok(client) => run(client, &req.res, req.cursors, TIMING, &tx).await,
+                    Ok(client) => run(client, &req.res, req.cursors, map, TIMING, &tx).await,
                     Err(e) => block_all(req.cursors, &e, &tx),
                 }
             };
@@ -106,7 +124,19 @@ impl Backend {
     }
 }
 
-fn block_all(cursors: Vec<Cursor>, e: &KhError, tx: &Tx) {
+fn raw_change(res: &ResType, deleted: bool, o: DynamicObject) -> Option<Change> {
+    if deleted {
+        return Some(Change::Gone {
+            namespace: o.metadata.namespace,
+            name: o.metadata.name?,
+        });
+    }
+    let api_version = api_resource(res).api_version;
+    let raw = RawObject::from_json(serde_json::to_value(o).ok()?, &res.kind, &api_version)?;
+    Some(Change::Set(Arc::new(raw)))
+}
+
+fn block_all<C>(cursors: Vec<Cursor>, e: &KhError, tx: &Tx<C>) {
     for c in cursors {
         let _ = tx.unbounded_send(WatchEvent::Blocked {
             part: c.part,
@@ -115,7 +145,14 @@ fn block_all(cursors: Vec<Cursor>, e: &KhError, tx: &Tx) {
     }
 }
 
-async fn run(client: Client, res: &ResType, cursors: Vec<Cursor>, t: Timing, tx: &Tx) {
+async fn run<C>(
+    client: Client,
+    res: &ResType,
+    cursors: Vec<Cursor>,
+    map: Map<C>,
+    t: Timing,
+    tx: &Tx<C>,
+) {
     // LU2, B4: a watch would stream secret values into memory.
     if res.is_secret() {
         let e = KhError::new(ErrorKind::Other, "Secrets are never watched.");
@@ -127,7 +164,7 @@ async fn run(client: Client, res: &ResType, cursors: Vec<Cursor>, t: Timing, tx:
             Some(ns) => Api::namespaced_with(client.clone(), ns, &ar),
             None => Api::all_with(client.clone(), &ar),
         };
-        follow(api, &ar, c, t, tx)
+        follow(api, res, c, map, t, tx)
     }))
     .await;
 }
@@ -153,7 +190,14 @@ impl End {
 }
 
 /// Watches one part until it expires or is blocked, reconnecting as needed.
-async fn follow(api: Api<DynamicObject>, ar: &ApiResource, mut cursor: Cursor, t: Timing, tx: &Tx) {
+async fn follow<C>(
+    api: Api<DynamicObject>,
+    res: &ResType,
+    mut cursor: Cursor,
+    map: Map<C>,
+    t: Timing,
+    tx: &Tx<C>,
+) {
     let params = WatchParams {
         timeout: Some(t.server.as_secs() as u32),
         bookmarks: true,
@@ -169,7 +213,7 @@ async fn follow(api: Api<DynamicObject>, ar: &ApiResource, mut cursor: Cursor, t
             Ok(Err(e)) => End::from_error(&e),
             Ok(Ok(stream)) => {
                 let _ = tx.unbounded_send(WatchEvent::Open(part.clone()));
-                read(Box::pin(stream), ar, &mut cursor, t, tx).await
+                read(Box::pin(stream), res, &mut cursor, map, t, tx).await
             }
         };
         let healthy = started.elapsed() >= t.healthy;
@@ -200,16 +244,17 @@ async fn follow(api: Api<DynamicObject>, ar: &ApiResource, mut cursor: Cursor, t
 }
 
 /// Reads one connection, sending changes at most once per `batch`.
-async fn read(
+async fn read<C>(
     mut stream: impl Stream<Item = kube::Result<ApiEvent<DynamicObject>>> + Unpin,
-    ar: &ApiResource,
+    res: &ResType,
     cursor: &mut Cursor,
+    map: Map<C>,
     t: Timing,
-    tx: &Tx,
+    tx: &Tx<C>,
 ) -> End {
     let dead = tokio::time::sleep(t.server + t.grace);
     tokio::pin!(dead);
-    let mut pending: Vec<Change> = Vec::new();
+    let mut pending: Vec<C> = Vec::new();
     // The next send, once something is waiting for it.
     let mut due: Option<Instant> = None;
     let mut next_ok = Instant::now();
@@ -231,18 +276,13 @@ async fn read(
             Some(Ok(ApiEvent::Bookmark(b))) => Some(b.metadata.resource_version),
             Some(Ok(ApiEvent::Added(o) | ApiEvent::Modified(o))) => {
                 let version = o.metadata.resource_version.clone();
-                let raw = serde_json::to_value(o)
-                    .ok()
-                    .and_then(|v| RawObject::from_json(v, &ar.kind, &ar.api_version));
-                pending.extend(raw.map(|o| Change::Set(Arc::new(o))));
+                pending.extend(map(res, false, o));
                 version
             }
             Some(Ok(ApiEvent::Deleted(o))) => {
-                pending.extend(o.metadata.name.map(|name| Change::Gone {
-                    namespace: o.metadata.namespace,
-                    name,
-                }));
-                o.metadata.resource_version
+                let version = o.metadata.resource_version.clone();
+                pending.extend(map(res, true, o));
+                version
             }
         };
         if let Some(v) = version.filter(|v| !v.is_empty()) {
@@ -256,7 +296,7 @@ async fn read(
     end
 }
 
-fn flush(cursor: &Cursor, pending: &mut Vec<Change>, tx: &Tx) {
+fn flush<C>(cursor: &Cursor, pending: &mut Vec<C>, tx: &Tx<C>) {
     let _ = tx.unbounded_send(WatchEvent::Changes {
         cursor: cursor.clone(),
         changes: std::mem::take(pending),
@@ -377,7 +417,15 @@ mod tests {
         let (client, asked) = server(replies).await;
         let (tx, mut rx) = mpsc::unbounded();
         let task = tokio::spawn(async move {
-            run(client, &ResType::pods(), vec![cursor(None, "5")], t, &tx).await
+            run(
+                client,
+                &ResType::pods(),
+                vec![cursor(None, "5")],
+                raw_change,
+                t,
+                &tx,
+            )
+            .await
         });
         let mut out = Vec::new();
         while out.len() < n {
@@ -506,7 +554,15 @@ mod tests {
             plural: "secrets".into(),
             namespaced: true,
         };
-        run(client, &secrets, vec![cursor(Some("a"), "1")], FAST, &tx).await;
+        run(
+            client,
+            &secrets,
+            vec![cursor(Some("a"), "1")],
+            raw_change,
+            FAST,
+            &tx,
+        )
+        .await;
         assert!(matches!(
             rx.next().await,
             Some(WatchEvent::Blocked { part: Some(p), .. }) if p == "a"

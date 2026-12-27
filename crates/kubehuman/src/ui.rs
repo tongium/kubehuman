@@ -457,6 +457,15 @@ pub fn sort_title(
         )
 }
 
+/// LU7: marks the open object as gone from the cluster.
+pub fn deleted_badge(t: &Theme) -> impl IntoElement {
+    div()
+        .id("detail-deleted")
+        .flex_none()
+        .tooltip(tip("No longer in the cluster. This is its last state."))
+        .child(badge("Deleted", t.danger, t.hover))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
