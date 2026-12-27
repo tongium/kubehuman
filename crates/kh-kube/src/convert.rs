@@ -6,11 +6,14 @@ use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{ConfigMap, Node, Pod, PodSpec, Secret, Service};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use kh_core::browse::ResType;
 use kh_core::ips::pod_owner;
 use kh_core::{
     Address, BulkRef, ConfigMapObj, ConfigValue, EnvSource, EnvVar, IpEntry, IpKind, Kind,
-    SecretObj, SecretValue, Workload,
+    ResourceRef, SecretObj, SecretValue, SnapChange, Workload,
 };
+use kube::api::DynamicObject;
+use serde::de::DeserializeOwned;
 use zeroize::Zeroize;
 
 fn created(m: &ObjectMeta) -> Option<i64> {
@@ -348,6 +351,68 @@ pub fn node_ips(n: Node) -> Option<IpEntry> {
     })
 }
 
+/// Live updates: what a watched object changes in the snapshot. An object the snapshot
+/// doesn't keep (e.g. a finished Pod) is gone from it. Never a Secret (LU2).
+pub fn snap_change(res: &ResType, deleted: bool, o: DynamicObject) -> Option<SnapChange> {
+    let (namespace, name) = ns_name(&o.metadata);
+    let is = |r: ResType| *res == r;
+    let ip_kind = if is(ResType::pods()) {
+        Some(IpKind::Pod)
+    } else if is(ResType::services()) {
+        Some(IpKind::Service)
+    } else if is(ResType::nodes()) {
+        Some(IpKind::Node)
+    } else {
+        None
+    };
+    if let Some(kind) = ip_kind {
+        let entry = match kind {
+            _ if deleted => None,
+            IpKind::Pod => pod_ips(typed(o)?),
+            IpKind::Service => service_ips(typed(o)?),
+            IpKind::Node => node_ips(typed(o)?),
+        };
+        return Some(entry.map(SnapChange::Ip).unwrap_or(SnapChange::IpGone {
+            kind,
+            namespace: (kind != IpKind::Node).then_some(namespace),
+            name,
+        }));
+    }
+    let gone = |kind| SnapChange::Gone(ResourceRef::new(kind, namespace, name));
+    if is(ResType::config_maps()) {
+        return Some(if deleted {
+            gone(Kind::ConfigMap)
+        } else {
+            SnapChange::ConfigMap(config_map(typed(o)?))
+        });
+    }
+    let kind = [
+        Kind::Deployment,
+        Kind::StatefulSet,
+        Kind::DaemonSet,
+        Kind::CronJob,
+        Kind::Job,
+    ]
+    .into_iter()
+    .find(|k| ResType::for_kind(*k).is_some_and(is))?;
+    let workload = match kind {
+        _ if deleted => None,
+        Kind::Deployment => Some(deployment(typed(o)?)),
+        Kind::StatefulSet => Some(stateful_set(typed(o)?)),
+        Kind::DaemonSet => Some(daemon_set(typed(o)?)),
+        Kind::CronJob => Some(cron_job(typed(o)?)),
+        _ => job(typed(o)?),
+    };
+    Some(match workload {
+        Some(w) => SnapChange::Workload(w),
+        None => gone(kind),
+    })
+}
+
+fn typed<K: DeserializeOwned>(o: DynamicObject) -> Option<K> {
+    serde_json::from_value(serde_json::to_value(o).ok()?).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,5 +554,42 @@ mod tests {
         assert_eq!(e.key(), "/node-a");
         let labels: Vec<&str> = e.addresses.iter().map(|a| a.label).collect();
         assert_eq!(labels, vec!["InternalIP", "ExternalIP"]);
+    }
+
+    fn dynamic(json: &str) -> DynamicObject {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn watched_objects_become_snapshot_changes() {
+        let cm = r#"{"apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": "c", "namespace": "a"}, "data": {"k": "v"}}"#;
+        let res = ResType::config_maps();
+        assert!(matches!(
+            snap_change(&res, false, dynamic(cm)),
+            Some(SnapChange::ConfigMap(c)) if c.name == "c" && c.data.len() == 1
+        ));
+        assert!(matches!(
+            snap_change(&res, true, dynamic(cm)),
+            Some(SnapChange::Gone(r)) if r == ResourceRef::new(Kind::ConfigMap, "a", "c")
+        ));
+        // A Pod that finished leaves the snapshot, as it would on a refresh.
+        let done = r#"{"apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "a"},
+            "status": {"phase": "Succeeded", "podIP": "10.0.0.1"}}"#;
+        assert!(matches!(
+            snap_change(&ResType::pods(), false, dynamic(done)),
+            Some(SnapChange::IpGone {
+                kind: IpKind::Pod,
+                ..
+            })
+        ));
+        let deploy = r#"{"apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "d", "namespace": "a"},
+            "spec": {"selector": {}, "template": {"spec": {"containers": []}}}}"#;
+        assert!(matches!(
+            snap_change(&ResType::deployments(), false, dynamic(deploy)),
+            Some(SnapChange::Workload(w)) if w.kind == Kind::Deployment
+        ));
     }
 }

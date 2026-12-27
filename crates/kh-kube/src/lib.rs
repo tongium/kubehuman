@@ -24,6 +24,7 @@ use futures::channel::mpsc;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Node, Pod, Secret, Service};
+use kh_core::browse::ResType;
 use kh_core::{ConfigMapObj, IpEntry, NamespaceScope, Namespaces, SecretObj, Workload};
 use kube::api::{Api, ListParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
@@ -32,6 +33,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
 pub use error::{ErrorKind, KhError};
+use watch::{Cursor, Part};
 
 /// Spec: up to 8 requests at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 8;
@@ -126,6 +128,8 @@ pub enum FetchEvent {
     Workloads(Vec<Workload>),
     /// Find by IP (IP1): Pods, Services and Nodes.
     Ips(Vec<IpEntry>),
+    /// One list finished: where a watch on it starts (live updates). Never for Secrets.
+    Listed(ResType, Cursor),
     /// A 403 for one namespace (or `*` for cluster-wide with nowhere to fall back).
     NoAccess {
         namespace: String,
@@ -144,6 +148,8 @@ pub struct FetchRequest {
     pub scope: NamespaceScope,
     /// Spec concern 5: secrets across all namespaces are only fetched once the user agrees.
     pub include_secrets: bool,
+    /// Kinds to leave out, because what's loaded is already current (live-updates LU12).
+    pub skip: Vec<ResType>,
 }
 
 /// Runs kube-rs on its own tokio runtime, off the UI thread.
@@ -286,49 +292,77 @@ async fn run_fetch(
 
     let mut tasks = Vec::new();
     macro_rules! kind {
-        ($ty:ty, $what:literal, $map:expr) => {
-            tasks.push(tokio::spawn(fetch_kind::<$ty, _>(
-                client.clone(),
-                targets.clone(),
-                fallback.clone(),
-                sem.clone(),
-                tx.clone(),
-                $what,
-                $map,
-            )));
+        ($ty:ty, $what:literal, $res:expr, $map:expr) => {
+            let res: Option<ResType> = $res;
+            if !res.as_ref().is_some_and(|r| req.skip.contains(r)) {
+                tasks.push(tokio::spawn(fetch_kind::<$ty, _>(
+                    client.clone(),
+                    targets.clone(),
+                    fallback.clone(),
+                    sem.clone(),
+                    tx.clone(),
+                    $what,
+                    res,
+                    $map,
+                )));
+            }
         };
     }
     if req.include_secrets {
-        kind!(Secret, "secrets", |v: Vec<Secret>| FetchEvent::Secrets(
-            v.into_iter().map(convert::secret).collect()
-        ));
+        kind!(Secret, "secrets", None, |v: Vec<Secret>| {
+            FetchEvent::Secrets(v.into_iter().map(convert::secret).collect())
+        });
     }
-    kind!(ConfigMap, "configmaps", |v: Vec<ConfigMap>| {
-        FetchEvent::ConfigMaps(v.into_iter().map(convert::config_map).collect())
-    });
-    kind!(Deployment, "deployments", |v: Vec<Deployment>| {
-        FetchEvent::Workloads(v.into_iter().map(convert::deployment).collect())
-    });
-    kind!(StatefulSet, "statefulsets", |v: Vec<StatefulSet>| {
-        FetchEvent::Workloads(v.into_iter().map(convert::stateful_set).collect())
-    });
-    kind!(DaemonSet, "daemonsets", |v: Vec<DaemonSet>| {
-        FetchEvent::Workloads(v.into_iter().map(convert::daemon_set).collect())
-    });
-    kind!(CronJob, "cronjobs", |v: Vec<CronJob>| {
+    kind!(
+        ConfigMap,
+        "configmaps",
+        Some(ResType::config_maps()),
+        |v: Vec<ConfigMap>| {
+            FetchEvent::ConfigMaps(v.into_iter().map(convert::config_map).collect())
+        }
+    );
+    kind!(
+        Deployment,
+        "deployments",
+        Some(ResType::deployments()),
+        |v: Vec<Deployment>| {
+            FetchEvent::Workloads(v.into_iter().map(convert::deployment).collect())
+        }
+    );
+    kind!(
+        StatefulSet,
+        "statefulsets",
+        Some(ResType::stateful_sets()),
+        |v: Vec<StatefulSet>| {
+            FetchEvent::Workloads(v.into_iter().map(convert::stateful_set).collect())
+        }
+    );
+    kind!(
+        DaemonSet,
+        "daemonsets",
+        Some(ResType::daemon_sets()),
+        |v: Vec<DaemonSet>| {
+            FetchEvent::Workloads(v.into_iter().map(convert::daemon_set).collect())
+        }
+    );
+    kind!(CronJob, "cronjobs", Some(ResType::cron_jobs()), |v: Vec<
+        CronJob,
+    >| {
         FetchEvent::Workloads(v.into_iter().map(convert::cron_job).collect())
     });
-    kind!(Job, "jobs", |v: Vec<Job>| FetchEvent::Workloads(
-        v.into_iter().filter_map(convert::job).collect()
-    ));
-    kind!(Pod, "pods", |v: Vec<Pod>| FetchEvent::Ips(
-        v.into_iter().filter_map(convert::pod_ips).collect()
-    ));
-    kind!(Service, "services", |v: Vec<Service>| FetchEvent::Ips(
-        v.into_iter().filter_map(convert::service_ips).collect()
-    ));
+    kind!(Job, "jobs", Some(ResType::jobs()), |v: Vec<Job>| {
+        FetchEvent::Workloads(v.into_iter().filter_map(convert::job).collect())
+    });
+    kind!(Pod, "pods", Some(ResType::pods()), |v: Vec<Pod>| {
+        FetchEvent::Ips(v.into_iter().filter_map(convert::pod_ips).collect())
+    });
+    kind!(Service, "services", Some(ResType::services()), |v: Vec<
+        Service,
+    >| {
+        FetchEvent::Ips(v.into_iter().filter_map(convert::service_ips).collect())
+    });
     // IP5: Nodes are cluster-wide, with no per-namespace fallback.
-    {
+    if !req.skip.contains(&ResType::nodes()) {
         let (client, sem, tx) = (client.clone(), sem.clone(), tx.clone());
         tasks.push(tokio::spawn(async move {
             let _permit = sem.acquire_owned().await;
@@ -336,7 +370,7 @@ async fn run_fetch(
                 FetchEvent::Ips(v.into_iter().filter_map(convert::node_ips).collect())
             };
             match list_streamed(Api::<Node>::all(client), &tx, &map).await {
-                Ok(()) => {}
+                Ok(version) => listed(&tx, &Some(ResType::nodes()), None, version),
                 Err(e) if error::is_forbidden(&e) => {
                     send(
                         &tx,
@@ -359,6 +393,7 @@ async fn run_fetch(
 }
 
 /// Lists one kind: cluster-wide for "all namespaces", falling back to per-namespace on 403.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_kind<K, F>(
     client: Client,
     targets: Option<Vec<String>>,
@@ -366,6 +401,7 @@ async fn fetch_kind<K, F>(
     sem: Arc<Semaphore>,
     tx: Tx,
     what: &'static str,
+    res: Option<ResType>,
     map: F,
 ) where
     K: kube::Resource<Scope = k8s_openapi::NamespaceResourceScope>
@@ -381,10 +417,10 @@ async fn fetch_kind<K, F>(
         Some(ns) => ns,
         None => {
             let permit = sem.clone().acquire_owned().await;
-            let res = list_streamed(Api::<K>::all(client.clone()), &tx, &map).await;
+            let done = list_streamed(Api::<K>::all(client.clone()), &tx, &map).await;
             drop(permit);
-            match res {
-                Ok(()) => return,
+            match done {
+                Ok(version) => return listed(&tx, &res, None, version),
                 Err(e) if error::is_forbidden(&e) => {
                     if fallback.is_empty() {
                         send(
@@ -409,10 +445,11 @@ async fn fetch_kind<K, F>(
     let mut tasks = Vec::new();
     for ns in namespaces {
         let (client, sem, tx, map) = (client.clone(), sem.clone(), tx.clone(), map.clone());
+        let res = res.clone();
         tasks.push(tokio::spawn(async move {
             let _permit = sem.acquire_owned().await;
             match list_streamed(Api::<K>::namespaced(client, &ns), &tx, &map).await {
-                Ok(()) => {}
+                Ok(version) => listed(&tx, &res, Some(ns), version),
                 Err(e) if error::is_forbidden(&e) => {
                     send(
                         &tx,
@@ -442,13 +479,26 @@ fn warn(what: &str, ns: Option<&str>, e: &kube::Error) -> KhError {
     k
 }
 
-/// Paginated `list`, sending each page as it arrives.
-async fn list_streamed<K, F>(api: Api<K>, tx: &Tx, map: &F) -> Result<(), kube::Error>
+/// Says where a finished list ended, for kinds that can be watched.
+fn listed(tx: &Tx, res: &Option<ResType>, part: Part, version: Option<String>) {
+    if let (Some(res), Some(version)) = (res, version) {
+        send(
+            tx,
+            FetchEvent::Listed(res.clone(), Cursor { part, version }),
+        );
+    }
+}
+
+/// Paginated `list`, sending each page as it arrives. Returns the list's version, unless
+/// it was cancelled.
+async fn list_streamed<K, F>(api: Api<K>, tx: &Tx, map: &F) -> Result<Option<String>, kube::Error>
 where
     K: Clone + DeserializeOwned + Debug,
     F: Fn(Vec<K>) -> FetchEvent,
 {
     let mut token: Option<String> = None;
+    // Every page is of the same moment, so the first one's version covers them all.
+    let mut version: Option<String> = None;
     loop {
         let mut lp = ListParams::default().limit(PAGE_SIZE);
         if let Some(t) = &token {
@@ -456,11 +506,12 @@ where
         }
         let page = api.list(&lp).await?;
         token = page.metadata.continue_.clone().filter(|t| !t.is_empty());
+        version = version.or(page.metadata.resource_version.clone());
         if !page.items.is_empty() && !send(tx, map(page.items)) {
-            return Ok(()); // receiver gone: cancelled
+            return Ok(None); // receiver gone: cancelled
         }
         if token.is_none() {
-            return Ok(());
+            return Ok(version.filter(|v| !v.is_empty()));
         }
     }
 }

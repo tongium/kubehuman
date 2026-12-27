@@ -212,7 +212,11 @@ impl KubeHuman {
         let browse = self.browse_status();
         let at = match &browse {
             Some(b) => b.fetched_at,
-            None => st.and_then(|s| s.snapshot.fetched_at),
+            // LU5: the page's live kinds may be newer than the last full load.
+            None => st.and_then(|s| {
+                let live = s.live_at.filter(|(p, _)| *p == self.page).map(|(_, at)| at);
+                s.snapshot.fetched_at.max(live)
+            }),
         };
         let status = |dot, text: &str, at, color| Status {
             dot,
