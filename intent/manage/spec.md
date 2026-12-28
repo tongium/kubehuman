@@ -34,6 +34,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - **Edit state** (`kubehuman`): at most one open editor (`EditSession`). It holds its target (YAML: `ResType`, namespace and name; key: the `ResourceRef` and key, or a new key; an action: delete key, restart, run now, with no editor), the context it was opened in, and a pending write while the confirm is shown.
 - **Editor:** a multi-line text editor (`editor.rs`) adapted from the single-line input.
   - Newline keeps the indent. Tab inserts 2 spaces. ⌘↑/⌘↓ jump to the start or end. Multi-line paste works. Double-click selects a line. Scrolling follows the cursor, with the app's draggable scrollbars.
+  - The key editor (M8) is as wide as the pane; long lines scroll sideways inside it, so Save stays in view. The wheel scrolls the editor first, and the pane only past its first or last line.
   - Keys: ⌘S or ⌘↩ save (opens the confirm), Esc cancel.
   - YAML colours come from `kh-core::yaml_syntax`. Lines are shaped once per text change. Line numbers sit in a gutter that stays put when the text scrolls sideways; only the rows in view are drawn.
   - The text is held in `Zeroizing<String>`, and the buffer is zeroized on drop.
