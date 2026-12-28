@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "kh-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
@@ -2684,7 +2684,7 @@ dependencies = [
 
 [[package]]
 name = "kh-kube"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "futures",
  "jiff",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "kubehuman"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
