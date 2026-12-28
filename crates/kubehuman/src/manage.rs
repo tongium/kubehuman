@@ -988,6 +988,10 @@ impl KubeHuman {
         div()
             .flex()
             .flex_col()
+            // As wide as the pane, however long the lines: Save and the scrollbar stay
+            // in view.
+            .w_full()
+            .min_w(px(0.))
             .gap(px(8.))
             .when_some(session.key_input.clone(), |d, input| {
                 d.child(
@@ -1312,7 +1316,15 @@ impl KubeHuman {
     fn editor_frame(&self, t: &Theme, editor: Entity<Editor>, cx: &mut Context<Self>) -> gpui::Div {
         let handle = editor.read(cx).scroll_handle();
         let id = format!("sb-editor-{}", editor.entity_id());
-        editor_frame(t, self.scrollbars(t, id, &handle, editor, cx))
+        let frame = editor_frame(t, self.scrollbars(t, id, &handle, editor, cx));
+        // The wheel scrolls the editor, which has already moved by now. The pane around
+        // it scrolls only once the editor is past its first or last line.
+        frame.on_scroll(move |_, _, cx| {
+            let (y, max) = (handle.offset().y, handle.max_offset().y);
+            if max > px(0.) && y <= px(0.) && y >= -max {
+                cx.stop_propagation();
+            }
+        })
     }
 }
 
