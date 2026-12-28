@@ -17,6 +17,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
   | `publish` | `macos-15` | Create the GitHub Release if missing, upload the bottles, `brew bottle --merge --write` into the formula, commit it to `main`. |
 
 - **Formula bump:** `scripts/formula-release.sh <tag>` sets the formula's `url` and `sha256` to the tag's source tarball and drops the old `bottle do` block. Each job runs it on `main`'s formula.
+- **Release notes:** `scripts/release-notes.sh <tag>` prints the tag's section of `CHANGELOG.md` on `main`, plus a link to the full diff. Without a section, CI warns and uses GitHub's generated notes. The notes of a release that already exists aren't changed.
 - **Hosting:** bottles are assets of the tag's GitHub Release. `root_url` is `https://github.com/tongium/kubehuman/releases/download/<tag>`. Assets use the JSON's `filename` (one `-`), not the local `--` name. `--no-rebuild`: each tag has its own release, so the bottle rebuild number stays 0.
 - **No notarization:** Homebrew doesn't quarantine formula downloads, so Gatekeeper doesn't check the app and the ad-hoc signature is enough.
 - **Runners:** the oldest arm64 macOS runner. Homebrew pours an older macOS's bottle on a newer macOS, not the reverse.

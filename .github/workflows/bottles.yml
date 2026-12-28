@@ -116,8 +116,15 @@ jobs:
 
       - name: Upload to the release
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 ||
-            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if scripts/release-notes.sh "$TAG" > notes.md; then
+              notes=(--notes-file notes.md)
+            else
+              echo "::warning::No notes for $TAG in CHANGELOG.md, so GitHub generated them"
+              notes=(--generate-notes)
+            fi
+            gh release create "$TAG" --verify-tag --title "$TAG" "${notes[@]}"
+          fi
           gh release upload "$TAG" bottles/*.bottle.tar.gz --clobber
 
       - name: Write the formula
