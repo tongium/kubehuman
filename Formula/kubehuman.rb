@@ -1,14 +1,14 @@
 class Kubehuman < Formula
   desc "Kubernetes desktop viewer for humans, with guarded editing"
   homepage "https://github.com/tongium/kubehuman"
-  url "https://github.com/tongium/kubehuman/archive/refs/tags/v0.6.0.tar.gz"
-  sha256 "9be2bc6d76c4d0a11fff51cfa869b19abce9185871c5a097969046bc02d9325e"
+  url "https://github.com/tongium/kubehuman/archive/refs/tags/v0.7.0.tar.gz"
+  sha256 "1886bcc70193f4362b889edac7901dd3c84e0b6aa17537f934aca1f396431d77"
   license "Apache-2.0"
   head "https://github.com/tongium/kubehuman.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/tongium/kubehuman/releases/download/v0.6.0"
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "3d4f95a787ea348828d139a377e5e16b7bc0adea407d301427c5036b28fdb92e"
+    root_url "https://github.com/tongium/kubehuman/releases/download/v0.7.0"
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "5e4d17800dc963d1b5a717eb4775a110da3caef1351637601076f37f5968d7de"
   end
 
   depends_on "rust" => :build
