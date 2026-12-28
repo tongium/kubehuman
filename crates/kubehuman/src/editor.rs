@@ -3,14 +3,16 @@
 //! un-zeroized copy of an edited secret is left behind by growth.
 
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollHandle,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    App, Bounds, Context, CursorStyle, DispatchPhase, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ScrollHandle, ShapedLine, SharedString, Style, Task, TextRun, UTF16Selection, UnderlineStyle,
+    Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
+use kh_core::syntax::{self, Syntax};
 use unicode_segmentation::UnicodeSegmentation;
 use zeroize::Zeroizing;
 
@@ -18,16 +20,30 @@ use crate::input::{
     Backspace, Cancel, Copy, Cut, Delete, End, Home, Left, MoveDown, MoveUp, Paste, Right,
     SelectAll, SelectLeft, SelectRight,
 };
+use crate::pages::edge_scroll;
 
 actions!(
     editor,
     [
-        Newline, Indent, SelectUp, SelectDown, DocStart, DocEnd, Save
+        Newline,
+        Indent,
+        SelectUp,
+        SelectDown,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
+        DocStart,
+        DocEnd,
+        Save
     ]
 );
 
 const CONTEXT: &str = "Editor";
 const PAD_X: f32 = 8.;
+const PAD_Y: f32 = 6.;
+/// How often a drag held past an edge scrolls.
+const DRAG_TICK: Duration = Duration::from_millis(40);
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some(CONTEXT);
@@ -42,6 +58,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-right", SelectRight, ctx),
         KeyBinding::new("shift-up", SelectUp, ctx),
         KeyBinding::new("shift-down", SelectDown, ctx),
+        KeyBinding::new("pageup", PageUp, ctx),
+        KeyBinding::new("pagedown", PageDown, ctx),
+        KeyBinding::new("shift-pageup", SelectPageUp, ctx),
+        KeyBinding::new("shift-pagedown", SelectPageDown, ctx),
         KeyBinding::new("cmd-a", SelectAll, ctx),
         KeyBinding::new("cmd-v", Paste, ctx),
         KeyBinding::new("cmd-c", Copy, ctx),
@@ -84,8 +104,15 @@ pub struct Editor {
     last_bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
     is_selecting: bool,
-    /// Manage M4: colour the text as YAML, with line numbers.
-    yaml: bool,
+    /// Where a drag-select's mouse is, and the task that scrolls while it's past an edge.
+    drag_at: Point<Pixels>,
+    drag_task: Option<Task<()>>,
+    /// Manage M4, M8: colour the text as this.
+    syntax: Option<Syntax>,
+    /// Manage M8: look for a syntax in the text while there is none.
+    detect: bool,
+    /// Manage M4, M8: in the full-size modal.
+    line_numbers: bool,
     /// Width of the line-number gutter; zero without one.
     gutter: Pixels,
     /// Bumped on every text change; shaping is cached per revision.
@@ -104,6 +131,7 @@ struct ShapeKey {
     font_size: Pixels,
     color: gpui::Hsla,
     dark: bool,
+    syntax: Option<Syntax>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -124,7 +152,11 @@ impl Editor {
             last_bounds: None,
             line_height: px(18.),
             is_selecting: false,
-            yaml: false,
+            drag_at: Point::default(),
+            drag_task: None,
+            syntax: None,
+            detect: false,
+            line_numbers: false,
             gutter: px(0.),
             revision: 0,
             shaped: None,
@@ -133,10 +165,26 @@ impl Editor {
         this
     }
 
-    /// Manage M4: YAML syntax colours.
+    /// Manage M4: YAML syntax colours and line numbers.
     pub fn with_yaml(mut self) -> Self {
-        self.yaml = true;
+        self.syntax = Some(Syntax::Yaml);
+        self.line_numbers = true;
         self
+    }
+
+    /// Manage M8: colours by the key's extension, or else by the text, which is checked
+    /// again on each change until a syntax is found.
+    pub fn detect_syntax(&mut self, key: &str, cx: &mut Context<Self>) {
+        let by_key = Syntax::from_key(key);
+        self.detect = by_key.is_none();
+        self.syntax = by_key.or_else(|| Syntax::from_content(&self.content));
+        cx.notify();
+    }
+
+    pub fn show_line_numbers(&mut self, cx: &mut Context<Self>) {
+        self.line_numbers = true;
+        self.autoscroll = true;
+        cx.notify();
     }
 
     /// For scrollbars over the editor.
@@ -169,6 +217,9 @@ impl Editor {
         }
         self.content.replace_range(range, text);
         self.revision += 1;
+        if self.detect && self.syntax.is_none() {
+            self.syntax = Syntax::from_content(&self.content);
+        }
     }
 
     // ---------- geometry ----------
@@ -267,7 +318,7 @@ impl Editor {
         cx.notify();
     }
 
-    /// The offset one line up (`-1`) or down (`1`), keeping the goal x.
+    /// The offset `dir` lines down (up if negative), keeping the goal x.
     fn vertical(&mut self, dir: isize) -> usize {
         let cur = self.cursor();
         let (line, _) = self.line_of(cur);
@@ -322,18 +373,43 @@ impl Editor {
         self.move_to(to, cx);
     }
 
-    fn up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+    fn move_lines(&mut self, dir: isize, cx: &mut Context<Self>) {
         let goal = self.goal_x;
-        let to = self.vertical(-1);
+        let to = self.vertical(dir);
         self.move_to(to, cx);
         self.goal_x = goal.or(Some(self.x_for(to)));
     }
 
+    /// Lines a page key moves: the view's height, less one kept for context.
+    fn page_lines(&self) -> isize {
+        let rows = (self.scroll.bounds().size.height / self.line_height).floor() as isize;
+        (rows - 1).max(1)
+    }
+
+    fn up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_lines(-1, cx);
+    }
+
     fn down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
-        let goal = self.goal_x;
-        let to = self.vertical(1);
-        self.move_to(to, cx);
-        self.goal_x = goal.or(Some(self.x_for(to)));
+        self.move_lines(1, cx);
+    }
+
+    fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_lines(-self.page_lines(), cx);
+    }
+
+    fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_lines(self.page_lines(), cx);
+    }
+
+    fn select_page_up(&mut self, _: &SelectPageUp, _: &mut Window, cx: &mut Context<Self>) {
+        let to = self.vertical(-self.page_lines());
+        self.select_to(to, cx);
+    }
+
+    fn select_page_down(&mut self, _: &SelectPageDown, _: &mut Window, cx: &mut Context<Self>) {
+        let to = self.vertical(self.page_lines());
+        self.select_to(to, cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -472,14 +548,55 @@ impl Editor {
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
+        self.end_drag();
     }
 
-    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_selecting && ev.pressed_button == Some(MouseButton::Left) {
-            let at = self.index_for_point(ev.position);
-            self.select_to(at, cx);
+    fn end_drag(&mut self) {
+        self.is_selecting = false;
+        self.drag_task = None;
+    }
+
+    /// The mouse moved, anywhere in the window, during a drag-select.
+    fn on_drag(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.end_drag();
+            return;
         }
+        self.drag_at = ev.position;
+        self.select_to_drag(cx);
+        // Keeps scrolling while the mouse is held still past an edge.
+        if self.drag_task.is_none() {
+            self.drag_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(DRAG_TICK).await;
+                    let alive = this.update(cx, |e, cx| {
+                        let down = edge_scroll(&e.scroll, e.drag_at, true, 0.);
+                        let across = edge_scroll(&e.scroll, e.drag_at, false, 0.);
+                        if down || across {
+                            e.select_to_drag(cx);
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Selects to the drag, or to the nearest text in view if it's past an edge.
+    fn select_to_drag(&mut self, cx: &mut Context<Self>) {
+        let view = self.scroll.bounds();
+        // The text's position now: `last_bounds` is from before this tick's scroll.
+        let bottom = (view.bottom() - px(1.)).max(view.top());
+        let p = point(self.drag_at.x, self.drag_at.y.clamp(view.top(), bottom));
+        if let Some(b) = self.last_bounds.as_mut() {
+            b.origin.y = view.top() + px(PAD_Y) + self.scroll.offset().y;
+        }
+        let at = self.index_for_point(p);
+        self.select_to(at, cx);
+        // The drag scrolls by itself.
+        self.autoscroll = false;
     }
 
     // ---------- UTF-16 ----------
@@ -676,6 +793,7 @@ impl EditorElement {
             font_size,
             color: style.color,
             dark,
+            syntax: editor.syntax,
         };
         if let Some((k, lines, widest)) = &editor.shaped
             && *k == key
@@ -683,11 +801,10 @@ impl EditorElement {
             return (lines.clone(), *widest);
         }
         let theme = crate::theme::Theme::for_appearance(window.appearance());
-        let tokens = if editor.yaml {
-            kh_core::yaml_syntax::yaml_tokens(&editor.content)
-        } else {
-            Vec::new()
-        };
+        let tokens = editor
+            .syntax
+            .map(|s| syntax::tokens(s, &editor.content))
+            .unwrap_or_default();
         let mut out = Vec::new();
         let mut start = 0;
         let mut widest = px(0.);
@@ -719,9 +836,10 @@ impl EditorElement {
                 .windows(2)
                 .map(|w| {
                     let at = w[0];
+                    // Sorted, so a minified JSON line with many tokens stays fast.
                     let color = colours
-                        .iter()
-                        .find(|(r, _)| r.contains(&at))
+                        .get(colours.partition_point(|(r, _)| r.end <= at))
+                        .filter(|(r, _)| r.contains(&at))
                         .map(|(_, c)| *c)
                         .unwrap_or(style.color);
                     let underline = key
@@ -792,7 +910,7 @@ impl Element for EditorElement {
         let (lines, widest) = self.shape(window, cx);
         let lh = window.line_height();
         // Line numbers: room for the widest number, plus a gap.
-        let gutter = if self.editor.read(cx).yaml {
+        let gutter = if self.editor.read(cx).line_numbers {
             let digits = lines.len().to_string().len().max(2);
             let style = window.text_style();
             let w = window
@@ -878,10 +996,11 @@ impl Element for EditorElement {
             let view = e.scroll.bounds();
             let mut off = e.scroll.offset();
             let before = off;
-            if cur.y < view.top() {
-                off.y += view.top() - cur.y;
-            } else if cur.y + lh > view.bottom() {
-                off.y -= cur.y + lh - view.bottom();
+            // With the padding, so the first and last lines scroll all the way.
+            if cur.y - px(PAD_Y) < view.top() {
+                off.y += view.top() + px(PAD_Y) - cur.y;
+            } else if cur.y + lh + px(PAD_Y) > view.bottom() {
+                off.y -= cur.y + lh + px(PAD_Y) - view.bottom();
             }
             if cur.x < view.left() + e.text_x() {
                 off.x += view.left() + e.text_x() - cur.x;
@@ -920,6 +1039,19 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
+        // A drag-select goes on past the editor's edges.
+        if self.editor.read(cx).is_selecting {
+            let editor = self.editor.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble {
+                    editor.update(cx, |e, cx| {
+                        if e.is_selecting {
+                            e.on_drag(ev, cx);
+                        }
+                    });
+                }
+            });
+        }
         for q in prepaint.quads.drain(..) {
             window.paint_quad(q);
         }
@@ -1006,6 +1138,10 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::select_page_up))
+            .on_action(cx.listener(Self::select_page_down))
             .on_action(cx.listener(Self::doc_start))
             .on_action(cx.listener(Self::doc_end))
             .on_action(cx.listener(Self::newline))
@@ -1018,8 +1154,7 @@ impl Render for Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .py(px(6.))
+            .py(px(PAD_Y))
             .child(EditorElement {
                 editor: cx.entity(),
             })

@@ -319,7 +319,7 @@ fn hex_escapes_to_unicode(s: &str) -> String {
     out
 }
 
-/// Syntax tokens for pretty JSON, reusing the YAML colours (keys, strings, numbers,
+/// Syntax tokens for JSON, reusing the YAML colours (keys, strings, numbers,
 /// literals, punctuation).
 pub fn json_tokens(text: &str) -> Vec<(Range<usize>, YamlToken)> {
     let b = text.as_bytes();
@@ -330,10 +330,18 @@ pub fn json_tokens(text: &str) -> Vec<(Range<usize>, YamlToken)> {
             b'"' => {
                 let start = i;
                 i += 1;
-                while i < b.len() && b[i] != b'"' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
+                // A string can't span lines, so an unclosed one (while editing) ends there.
+                while i < b.len() && !matches!(b[i], b'"' | b'\n') {
+                    i += if b[i] == b'\\' && b.get(i + 1) != Some(&b'\n') {
+                        2
+                    } else {
+                        1
+                    };
                 }
-                i = (i + 1).min(b.len());
+                i = i.min(b.len());
+                if b.get(i) == Some(&b'"') {
+                    i += 1;
+                }
                 let next = text[i..].trim_start_matches([' ', '\t']);
                 let kind = if next.starts_with(':') {
                     YamlToken::Key

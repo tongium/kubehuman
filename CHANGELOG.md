@@ -2,6 +2,16 @@
 
 What changed for users in each release, newest first.
 
+## v0.8.0 (2026-12-29)
+
+### Added
+- **Full-size editor for long values.** Editing a ConfigMap or Secret value over 12 lines or 500 characters opens a full-size editor with line numbers. For shorter values and new keys, **Full size** under the editor does the same.
+- **Syntax colours** when the value being edited is JSON or YAML, going by the key's extension or the content.
+- **Page Up and Page Down** in the value and YAML editors.
+
+### Fixed
+- Drag-selecting past the edge of an editor now scrolls it.
+
 ## v0.7.0 (2026-12-28)
 
 ### Added

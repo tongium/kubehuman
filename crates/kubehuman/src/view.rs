@@ -133,7 +133,7 @@ impl Render for KubeHuman {
                 this.open_popover(Popover::Settings, w, cx)
             }))
             .on_action(cx.listener(|this, _: &Dismiss, w, cx| {
-                // Manage M1, M4: Esc leaves the confirm, or closes the YAML modal.
+                // Manage M1, M4: Esc leaves the confirm, or closes the edit modal.
                 if this.escape_edit(w, cx) {
                     return;
                 }
@@ -168,9 +168,9 @@ impl Render for KubeHuman {
             )
             .child(self.render_bottombar(&t, cx))
             .when_some(self.popover, |d, p| d.child(self.render_popover(p, &t, cx)))
-            // Manage M4, M1: the YAML modal, then the confirm above it.
-            .when(self.editing_yaml().is_some(), |d| {
-                d.child(self.render_yaml_modal(&t, cx))
+            // Manage M4, M8, M1: the edit modal, then the confirm above it.
+            .when(self.editing_full().is_some(), |d| {
+                d.child(self.render_edit_modal(&t, cx))
             })
             .when(self.edit.as_ref().is_some_and(|e| e.confirming()), |d| {
                 d.child(self.render_confirm(&t, cx))

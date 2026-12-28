@@ -13,6 +13,7 @@ pub mod rollout;
 pub mod scope;
 pub mod search;
 pub mod snapshot;
+pub mod syntax;
 pub mod term_keys;
 pub mod text;
 pub mod usage;

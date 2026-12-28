@@ -147,6 +147,8 @@ pub struct EditSession {
     pending: Option<Pending>,
     pub saving: bool,
     pub error: Option<String>,
+    /// M4, M8: shown in the full-size modal, not inline.
+    full: bool,
     _task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -158,9 +160,10 @@ impl EditSession {
 }
 
 impl KubeHuman {
+    /// M8: the open inline editor for this key, if any.
     pub fn editing_key(&self, r: &ResourceRef, key: Option<&str>) -> Option<&EditSession> {
         self.edit.as_ref().filter(|e| match &e.target {
-            EditTarget::Key(er, ek) => er == r && ek.as_deref() == key,
+            EditTarget::Key(er, ek) => !e.full && er == r && ek.as_deref() == key,
             _ => false,
         })
     }
@@ -179,24 +182,38 @@ impl KubeHuman {
         })
     }
 
-    /// The YAML modal or the confirm covers the panes: their keys wait.
+    /// The edit modal or the confirm covers the panes: their keys wait.
     pub(crate) fn modal_open(&self) -> bool {
-        self.edit
-            .as_ref()
-            .is_some_and(|e| e.confirming() || matches!(e.target, EditTarget::Yaml { .. }))
+        self.edit.as_ref().is_some_and(|e| e.confirming() || e.full)
     }
 
-    /// M4: the YAML modal's session, if one is open.
-    pub fn editing_yaml(&self) -> Option<&EditSession> {
-        self.edit
-            .as_ref()
-            .filter(|e| matches!(e.target, EditTarget::Yaml { .. }))
+    /// M4, M8: the full-size modal's session, if one is open.
+    pub fn editing_full(&self) -> Option<&EditSession> {
+        self.edit.as_ref().filter(|e| e.full)
+    }
+
+    /// M8: moves an inline key edit to the full-size modal, with its text.
+    fn expand_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.edit.as_mut().filter(|e| !e.saving) else {
+            return;
+        };
+        let Some(editor) = edit.editor.clone() else {
+            return;
+        };
+        edit.full = true;
+        editor.update(cx, |e, cx| e.show_line_numbers(cx));
+        // A new key still needs its name first.
+        match &edit.key_input {
+            Some(i) if i.read(cx).text().is_empty() => window.focus(&i.focus_handle(cx), cx),
+            _ => window.focus(&editor.focus_handle(cx), cx),
+        }
+        cx.notify();
     }
 
     /// Closes an inline editor once its ConfigMap or Secret is no longer shown.
-    /// The YAML modal stays until it's closed.
+    /// The full-size modal stays until it's closed.
     pub(crate) fn drop_stale_edit(&mut self) {
-        let stale = match self.edit.as_ref().map(|e| &e.target) {
+        let stale = match self.edit.as_ref().filter(|e| !e.full).map(|e| &e.target) {
             Some(EditTarget::Key(r, _)) => {
                 self.browse_open.is_some() || !self.open().is_some_and(|o| &o.resource == r)
             }
@@ -268,6 +285,7 @@ impl KubeHuman {
             pending: None,
             saving: false,
             error: None,
+            full: true,
             _task: Some(task),
             _subs: Vec::new(),
         });
@@ -309,7 +327,8 @@ impl KubeHuman {
         cx.notify();
     }
 
-    /// M8, M8a: opens an inline editor for one key, or for a new key (`key: None`).
+    /// M8, M8a: opens an editor for one key, or for a new key (`key: None`): inline, or
+    /// in the full-size modal if the value is long.
     pub fn start_key_edit(
         &mut self,
         r: ResourceRef,
@@ -351,32 +370,41 @@ impl KubeHuman {
             _ => return,
         };
         self.selection = None;
-        let editor = cx.new(|cx| Editor::new(text, secret, cx));
+        let full = kh_core::syntax::is_long(&text);
+        let editor = cx.new(|cx| {
+            let mut e = Editor::new(text, secret, cx);
+            e.detect_syntax(key.as_deref().unwrap_or_default(), cx);
+            if full {
+                e.show_line_numbers(cx);
+            }
+            e
+        });
         let mut subs = vec![editor_sub(&editor, window, cx)];
-        let key_input =
-            key.is_none().then(|| {
-                let input = cx.new(|cx| TextInput::new("Key name", cx));
-                let ed = editor.clone();
-                subs.push(cx.subscribe_in(
-                    &input,
-                    window,
-                    move |this, _, ev: &InputEvent, w, cx| match ev {
-                        InputEvent::Confirm | InputEvent::Down => {
-                            w.focus(&ed.focus_handle(cx), cx);
+        let key_input = key.is_none().then(|| {
+            let input = cx.new(|cx| TextInput::new("Key name", cx));
+            let ed = editor.clone();
+            subs.push(cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, ev: &InputEvent, w, cx| match ev {
+                    InputEvent::Confirm | InputEvent::Down => {
+                        w.focus(&ed.focus_handle(cx), cx);
+                    }
+                    InputEvent::Cancel => this.cancel_edit(w, cx),
+                    InputEvent::Changed => {
+                        let name = input.read(cx).text().trim().to_string();
+                        ed.update(cx, |e, cx| e.detect_syntax(&name, cx));
+                        if let Some(e) = this.edit.as_mut() {
+                            e.error = None;
                         }
-                        InputEvent::Cancel => this.cancel_edit(w, cx),
-                        InputEvent::Changed => {
-                            if let Some(e) = this.edit.as_mut() {
-                                e.error = None;
-                            }
-                            cx.notify();
-                        }
-                        InputEvent::Up => {}
-                    },
-                ));
-                window.focus(&input.focus_handle(cx), cx);
-                input
-            });
+                        cx.notify();
+                    }
+                    InputEvent::Up => {}
+                },
+            ));
+            window.focus(&input.focus_handle(cx), cx);
+            input
+        });
         if key_input.is_none() {
             window.focus(&editor.focus_handle(cx), cx);
         }
@@ -391,6 +419,7 @@ impl KubeHuman {
             pending: None,
             saving: false,
             error: None,
+            full,
             _task: None,
             _subs: subs,
         });
@@ -446,6 +475,7 @@ impl KubeHuman {
             pending: None,
             saving: false,
             error: None,
+            full: false,
             _task: None,
             _subs: vec![sub],
         });
@@ -481,6 +511,7 @@ impl KubeHuman {
             pending: Some(Pending::Action),
             saving: false,
             error: None,
+            full: false,
             _task: None,
             _subs: Vec::new(),
         });
@@ -982,8 +1013,11 @@ impl KubeHuman {
         let Some(editor) = session.editor.clone() else {
             return div().into_any_element();
         };
-        // A few lines tall, growing up to 12.
-        let lines = editor.read(cx).line_count().clamp(3, 12);
+        // A few lines tall, growing up to the length that opens in the modal.
+        let lines = editor
+            .read(cx)
+            .line_count()
+            .clamp(3, kh_core::syntax::INLINE_LINES);
         let h = lines as f32 * 18. + 16.;
         div()
             .flex()
@@ -993,22 +1027,7 @@ impl KubeHuman {
             .w_full()
             .min_w(px(0.))
             .gap(px(8.))
-            .when_some(session.key_input.clone(), |d, input| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .border_2()
-                        .border_color(t.danger)
-                        .bg(t.surface)
-                        .font_family(MONO)
-                        .text_size(px(12.))
-                        .child(input),
-                )
-            })
+            .children(session.key_input.clone().map(|i| input_frame(t, i)))
             .child(self.editor_frame(t, editor, cx).h(px(h)))
             .child(self.edit_footer(t, session, cx))
             .into_any_element()
@@ -1028,20 +1047,7 @@ impl KubeHuman {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(30.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .border_2()
-                    .border_color(t.danger)
-                    .bg(t.surface)
-                    .font_family(MONO)
-                    .text_size(px(12.))
-                    .child(input),
-            )
+            .child(input_frame(t, input))
             .child(self.edit_footer(t, session, cx))
             .into_any_element()
     }
@@ -1068,6 +1074,12 @@ impl KubeHuman {
                     "↩ save · Esc cancel"
                 },
             ))
+            .when(session.editor.is_some() && !session.full, |d| {
+                d.child(
+                    ui::button(t, "edit-full", "Full size", ButtonKind::Secondary)
+                        .on_click(cx.listener(|this, _, w, cx| this.expand_edit(w, cx))),
+                )
+            })
             .child(
                 ui::button(t, "edit-cancel", "Cancel", ButtonKind::Secondary)
                     .on_click(cx.listener(|this, _, w, cx| this.cancel_edit(w, cx))),
@@ -1079,22 +1091,31 @@ impl KubeHuman {
             .into_any_element()
     }
 
-    /// M4: the YAML modal. A click outside doesn't close it, so edits aren't lost.
-    pub(crate) fn render_yaml_modal(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(session) = self.editing_yaml() else {
+    /// M4, M8: the full-size modal, for YAML or one key. A click outside doesn't close
+    /// it, so edits aren't lost.
+    pub(crate) fn render_edit_modal(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(session) = self.editing_full() else {
             return div().into_any_element();
         };
-        let EditTarget::Yaml {
-            res,
-            namespace,
-            name,
-        } = &session.target
-        else {
-            return div().into_any_element();
-        };
-        let place = match namespace {
-            Some(ns) => format!("{ns}/{name}"),
-            None => name.clone(),
+        let (badge, place, key) = match &session.target {
+            EditTarget::Yaml {
+                res,
+                namespace,
+                name,
+            } => (
+                ui::badge(res.kind.clone(), t.success, t.hover),
+                match namespace {
+                    Some(ns) => format!("{ns}/{name}"),
+                    None => name.clone(),
+                },
+                None,
+            ),
+            EditTarget::Key(r, key) => (
+                ui::kind_badge(t, r.kind),
+                format!("{}/{}", r.namespace, r.name),
+                Some(key.clone().unwrap_or_else(|| "New key".into())),
+            ),
+            _ => return div().into_any_element(),
         };
         let body: AnyElement = match (&session.editor, &session.load_error) {
             (Some(editor), _) => self
@@ -1117,11 +1138,11 @@ impl KubeHuman {
                 .child("Loading…")
                 .into_any_element(),
         };
-        modal_layer(t, "yaml-modal")
+        modal_layer(t, "edit-modal")
             .p(px(28.))
             .child(
                 div()
-                    .id("yaml-modal-panel")
+                    .id("edit-modal-panel")
                     .occlude()
                     .flex()
                     .flex_col()
@@ -1138,14 +1159,23 @@ impl KubeHuman {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(ui::badge(res.kind.clone(), t.success, t.hover))
+                            .child(badge)
+                            .child(
+                                div()
+                                    .flex_shrink(1.)
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(place),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(place),
+                                    .font_family(MONO)
+                                    .text_size(px(12.))
+                                    .children(key),
                             )
                             .child(
                                 div()
@@ -1154,6 +1184,8 @@ impl KubeHuman {
                                     .child(session.context.clone()),
                             ),
                     )
+                    // M8a: a new key's name.
+                    .children(session.key_input.clone().map(|i| input_frame(t, i)))
                     .child(body)
                     .child(self.edit_footer(t, session, cx)),
             )
@@ -1326,6 +1358,23 @@ impl KubeHuman {
             }
         })
     }
+}
+
+/// M2: a single-line field in a red frame.
+fn input_frame(t: &Theme, input: Entity<TextInput>) -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(30.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .border_2()
+        .border_color(t.danger)
+        .bg(t.surface)
+        .font_family(MONO)
+        .text_size(px(12.))
+        .child(input)
 }
 
 fn editor_frame(t: &Theme, editor: impl IntoElement) -> gpui::Div {

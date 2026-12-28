@@ -1320,8 +1320,8 @@ impl KubeHuman {
                                 }
                                 let mut scrolled = false;
                                 if let Some(strip) = &strip {
-                                    scrolled |= edge_scroll(strip, ev.position, false);
-                                    scrolled |= edge_scroll(&pane, ev.position, true);
+                                    scrolled |= edge_scroll(strip, ev.position, false, EDGE);
+                                    scrolled |= edge_scroll(&pane, ev.position, true, EDGE);
                                 }
                                 let _ = view.update(cx, |this, cx| {
                                     let Some(sel) = this.selection.as_mut() else {
@@ -1347,10 +1347,17 @@ impl KubeHuman {
     }
 }
 
-/// R17: drag-selecting near or past an edge of a scroll area scrolls it that way,
+/// R17: how near an edge a drag starts to scroll.
+const EDGE: f32 = 16.;
+
+/// R17: drag-selecting near (within `margin`) or past an edge of a scroll area scrolls it that way,
 /// faster the further out the mouse is. Returns whether it moved.
-fn edge_scroll(h: &gpui::ScrollHandle, at: gpui::Point<gpui::Pixels>, vertical: bool) -> bool {
-    const MARGIN: f32 = 16.;
+pub(crate) fn edge_scroll(
+    h: &gpui::ScrollHandle,
+    at: gpui::Point<gpui::Pixels>,
+    vertical: bool,
+    margin: f32,
+) -> bool {
     const MAX_STEP: f32 = 48.;
     let b = h.bounds();
     let (pos, lo, len, max, off) = if vertical {
@@ -1371,10 +1378,10 @@ fn edge_scroll(h: &gpui::ScrollHandle, at: gpui::Point<gpui::Pixels>, vertical: 
         )
     };
     let (pos, lo, hi) = (f32::from(pos), f32::from(lo), f32::from(lo + len));
-    let step = if pos > hi - MARGIN {
-        -(pos - (hi - MARGIN)).min(MAX_STEP)
-    } else if pos < lo + MARGIN {
-        (lo + MARGIN - pos).min(MAX_STEP)
+    let step = if pos > hi - margin {
+        -(pos - (hi - margin)).min(MAX_STEP)
+    } else if pos < lo + margin {
+        (lo + margin - pos).min(MAX_STEP)
     } else {
         return false;
     };

@@ -16,7 +16,11 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 - **M7.** After a save, the modal closes with a toast, and the object's list and the snapshot reload.
 
 ### Edit and add keys
-- **M8.** Each text key of a ConfigMap or Secret has an **Edit** (pencil) action. It opens an inline editor with the value (decoded, for a Secret). Binary keys can't be edited.
+- **M8.** Each text key of a ConfigMap or Secret has an **Edit** (pencil) action. It opens an editor with the value (decoded, for a Secret). Binary keys can't be edited.
+  - **Short values** open inline, under the key.
+  - **Long values** (over 12 lines or 500 characters) open in a full-size modal with line numbers. Its title is the object's namespace/name and the key. Like the YAML modal (M5), a click outside doesn't close it.
+  - **Full size** under an inline editor (also for Add key, M8a) moves the edit to the modal, with the text kept.
+  - **Syntax colours**, inline and in the modal, if the value is JSON or YAML. The key's extension decides (`.json`, `.yaml`, `.yml`); without one of those, the content does. They're only colours: Save doesn't check the syntax.
 - **M8a.** **Add key**, above the keys of a ConfigMap or Secret, opens a key-name field and a value editor. Key names must match `[-._a-zA-Z0-9]+`, be at most 253 characters, and not be an existing key (text or binary).
 - **M8b.** Each key (text or binary) has a **Delete** (trash) action. After the confirm, it removes the key with a merge patch that sets it to `null` (`data`, and `binaryData` for a ConfigMap), with the loaded `resourceVersion` as in M6.
 - **M9.** After the confirm, it patches only that key (`data.<key>`, base64 for a Secret, a JSON merge patch with the loaded `resourceVersion` as in M6), then re-fetches the snapshot. Values re-mask (R6). The toast names the key only (R7).
@@ -33,10 +37,14 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 ## Design
 - **Edit state** (`kubehuman`): at most one open editor (`EditSession`). It holds its target (YAML: `ResType`, namespace and name; key: the `ResourceRef` and key, or a new key; an action: delete key, restart, run now, with no editor), the context it was opened in, and a pending write while the confirm is shown.
 - **Editor:** a multi-line text editor (`editor.rs`) adapted from the single-line input.
-  - Newline keeps the indent. Tab inserts 2 spaces. ⌘↑/⌘↓ jump to the start or end. Multi-line paste works. Double-click selects a line. Scrolling follows the cursor, with the app's draggable scrollbars.
-  - The key editor (M8) is as wide as the pane; long lines scroll sideways inside it, so Save stays in view. The wheel scrolls the editor first, and the pane only past its first or last line.
+  - Newline keeps the indent. Tab inserts 2 spaces. ⌘↑/⌘↓ jump to the start or end, and Page Up/Page Down move by a screenful (⇧ selects). Multi-line paste works. Double-click selects a line. Scrolling follows the cursor, with the app's draggable scrollbars. A drag-select held past an edge keeps scrolling that way.
+  - The inline key editor (M8) is as wide as the pane; long lines scroll sideways inside it, so Save stays in view. The wheel scrolls the editor first, and the pane only past its first or last line.
   - Keys: ⌘S or ⌘↩ save (opens the confirm), Esc cancel.
-  - YAML colours come from `kh-core::yaml_syntax`. Lines are shaped once per text change. Line numbers sit in a gutter that stays put when the text scrolls sideways; only the rows in view are drawn.
+  - Colours come from `kh-core::syntax`, which picks JSON or YAML and the tokenizer.
+    - JSON by content must parse whole. YAML by content needs every top-level line to be a key, list item or comment, and at least two of them.
+    - A syntax found by content stays while the text is edited, so a half-typed line doesn't drop the colours.
+    - Detection makes no copy of the value, since it can be a secret.
+  - Lines are shaped once per text change. Line numbers sit in a gutter that stays put when the text scrolls sideways; only the rows in view are drawn.
   - The text is held in `Zeroizing<String>`, and the buffer is zeroized on drop.
 - **Validate** (`kh-core::manage`): YAML → JSON (serde-saphyr) with the M5 identity checks and the M6 version pin; key names (M8a). Unit-tested.
 - **Fetch and write** (`kh-kube::manage`): on the tokio runtime.
