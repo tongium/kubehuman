@@ -106,22 +106,6 @@ impl KubeHuman {
         } else {
             "configmaps"
         };
-        let no_access: Vec<String> = st
-            .map(|s| {
-                s.snapshot
-                    .no_access
-                    .iter()
-                    .filter(|(_, w)| w.contains(what))
-                    .map(|(ns, _)| {
-                        if ns == "*" {
-                            "all namespaces".into()
-                        } else {
-                            ns.clone()
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         let selected = self.store_open.as_ref().map(|o| o.resource.clone());
 
         let list = uniform_list(
@@ -245,55 +229,8 @@ impl KubeHuman {
                                 30.,
                             )),
                     )
-                    .when(skipped, |d| {
-                        d.child(
-                            div()
-                                .m(px(10.))
-                                .p(px(12.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                .rounded(px(8.))
-                                .bg(t.warn_soft)
-                                .text_size(px(12.))
-                                .child(
-                                    ui::warn_line(t, 12., "Secrets not loaded for all namespaces")
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                )
-                                .child(div().text_color(t.muted).child(
-                                    "Reading every secret in the cluster uses memory and may \
-                                     trigger audit alerts. Pick namespaces, or load them all.",
-                                ))
-                                .child(
-                                    div().flex().child(
-                                        ui::button(
-                                            t,
-                                            "load-all-secrets",
-                                            "Load all secrets",
-                                            ButtonKind::Secondary,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.allow_all_secrets(cx)
-                                            }),
-                                        ),
-                                    ),
-                                ),
-                        )
-                    })
-                    .when(!no_access.is_empty(), |d| {
-                        d.child(
-                            ui::warn_line(
-                                t,
-                                11.,
-                                format!("No access to {what} in: {}", no_access.join(", ")),
-                            )
-                            .px(px(14.))
-                            .py(px(8.))
-                            .border_b_1()
-                            .border_color(t.border),
-                        )
-                    })
+                    .when(skipped, |d| d.child(self.secrets_skipped_note(t, cx)))
+                    .children(self.no_access_line(t, what))
                     .child(list_body)
                     .child(
                         div()
@@ -325,6 +262,63 @@ impl KubeHuman {
                     "Its keys, values and the workloads that use it show here.",
                 ),
             })
+    }
+
+    /// R16: secrets wait for the user's agreement.
+    pub(crate) fn secrets_skipped_note(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        div()
+            .m(px(10.))
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(t.warn_soft)
+            .text_size(px(12.))
+            .child(
+                ui::warn_line(t, 12., "Secrets not loaded for all namespaces")
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(div().text_color(t.muted).child(
+                "Reading every secret in the cluster uses memory and may \
+                                     trigger audit alerts. Pick namespaces, or load them all.",
+            ))
+            .child(
+                div().flex().child(
+                    ui::button(
+                        t,
+                        "load-all-secrets",
+                        "Load all secrets",
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.allow_all_secrets(cx))),
+                ),
+            )
+    }
+
+    /// R14: where `what` can't be read.
+    pub(crate) fn no_access_line(&self, t: &Theme, what: &'static str) -> Option<Div> {
+        let places: Vec<&str> = self
+            .snapshot()?
+            .no_access
+            .iter()
+            .filter(|(_, w)| w.contains(what))
+            .map(|(ns, _)| match ns.as_str() {
+                "*" => "all namespaces",
+                ns => ns,
+            })
+            .collect();
+        (!places.is_empty()).then(|| {
+            ui::warn_line(
+                t,
+                11.,
+                format!("No access to {what} in: {}", places.join(", ")),
+            )
+            .px(px(14.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(t.border)
+        })
     }
 
     // ---------- Search page ----------
@@ -1057,6 +1051,7 @@ impl KubeHuman {
                             &res,
                             Some(r.namespace.clone()),
                             r.name.clone(),
+                            None,
                             true,
                             cx,
                         )

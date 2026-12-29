@@ -58,6 +58,8 @@ pub enum Page {
     Services,
     /// Volumes V1.
     Volumes,
+    /// Helm HE1.
+    Helm,
     /// Browse B14: built-in kinds without a page of their own.
     BuiltIn,
     CustomResources,
@@ -234,6 +236,10 @@ pub struct KubeHuman {
     pub(crate) sessions_hidden: bool,
     /// Rollout watches (rollout-watch spec RW1).
     pub(crate) rollouts: Vec<crate::rollout::Rollout>,
+    /// Events and history of the open object (diagnose spec DG7).
+    pub(crate) extras: Option<crate::diagnose::Extras>,
+    /// Helm releases (helm spec), while their page is shown.
+    pub(crate) helm: crate::helm::HelmState,
 
     // Resource usage (usage spec).
     pub(crate) node_pods: Option<crate::usage::NodePods>,
@@ -325,6 +331,7 @@ impl KubeHuman {
                         // Rollout-watch RW2: every second, even while a popover is open.
                         this.rollout_tick(cx);
                         this.live_tick(cx);
+                        this.sync_extras(cx);
                         this.auto_refresh_tick(cx)
                     })
                     .is_err()
@@ -404,6 +411,8 @@ impl KubeHuman {
             shown_shell: None,
             sessions_hidden: false,
             rollouts: Vec::new(),
+            extras: None,
+            helm: Default::default(),
             node_pods: None,
             node_sort: None,
             usage_sort: Default::default(),
@@ -485,6 +494,8 @@ impl KubeHuman {
         self.search_open = None;
         self.browse_open = None;
         self.deleted = None;
+        // Helm HE7.
+        self.helm = Default::default();
         self.links = LinkHistory::default();
         self.expanded.clear();
         self.custom_type = None;
@@ -775,6 +786,7 @@ impl KubeHuman {
         }
         if data_changed {
             self.run_search(cx);
+            self.sync_helm(cx);
         }
         cx.notify();
     }
@@ -980,6 +992,7 @@ impl KubeHuman {
                 Page::CustomResources | Page::BuiltIn => "Filter types",
                 Page::TopPods => "Filter pods",
                 Page::Volumes => "Filter volumes",
+                Page::Helm => "Filter releases",
                 _ => "Filter by name",
             };
             self.list_filter.update(cx, |i, cx| {

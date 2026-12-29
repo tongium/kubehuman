@@ -30,6 +30,7 @@ enum Item {
     Pod(String),
     Ip(Arc<IpEntry>),
     Group(ResourceRef),
+    Release(kh_core::helm::ReleaseRef),
 }
 
 impl KubeHuman {
@@ -151,6 +152,10 @@ impl KubeHuman {
 
     /// ← → in the detail: the open object's tabs, in order.
     fn step_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.page == Page::Helm {
+            self.step_helm_tab(step, cx);
+            return;
+        }
         let Some((_, obj)) = self.opened() else {
             return;
         };
@@ -217,6 +222,7 @@ impl KubeHuman {
                     .map(|s| Item::Store(s.r))
                     .collect()
             }
+            Page::Helm => self.helm_rows(cx).into_iter().map(Item::Release).collect(),
             Page::TopPods => self
                 .top_pods(cx)
                 .into_iter()
@@ -251,6 +257,7 @@ impl KubeHuman {
             Item::Row(r) => browse(&r.res, &r.obj.key()),
             Item::Store(r) => self.store_open.as_ref().is_some_and(|o| &o.resource == r),
             Item::Type => false,
+            Item::Release(r) => self.helm_is_open(r),
             Item::Pod(k) => browse(&ResType::pods(), k),
             Item::Ip(e) => self
                 .browse_open
@@ -286,6 +293,7 @@ impl KubeHuman {
             Item::Row(r) => self.open_object(r.res.clone(), r.obj.key(), cx),
             Item::Store(r) | Item::Group(r) => self.open_resource(r.clone(), None, cx),
             Item::Type => self.type_cursor = Some(next),
+            Item::Release(r) => self.open_release(r, cx),
             Item::Pod(k) => {
                 self.open_object(ResType::pods(), k.clone(), cx);
                 self.ensure_visible(cx);
@@ -353,6 +361,7 @@ impl KubeHuman {
         self.selection = None;
         match self.page {
             Page::Secrets | Page::ConfigMaps => self.store_open = None,
+            Page::Helm => self.helm.open = None,
             p if p.is_picker() && self.browse_open.is_none() && self.custom_type.is_some() => {
                 self.set_custom_type(None, cx);
                 return;
@@ -366,6 +375,7 @@ impl KubeHuman {
     fn has_open(&self) -> bool {
         match self.page {
             Page::Secrets | Page::ConfigMaps => self.store_open.is_some(),
+            Page::Helm => self.helm.open.is_some(),
             Page::Search => self.search_open.is_some() || self.browse_open.is_some(),
             _ => self.browse_open.is_some(),
         }

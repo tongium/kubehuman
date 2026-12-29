@@ -71,6 +71,21 @@ impl ResType {
     pub fn jobs() -> Self {
         Self::builtin("batch", "v1", "Job", "jobs", true)
     }
+    pub fn events() -> Self {
+        Self::builtin("", "v1", "Event", "events", true)
+    }
+    pub fn replica_sets() -> Self {
+        Self::builtin("apps", "v1", "ReplicaSet", "replicasets", true)
+    }
+    pub fn autoscalers() -> Self {
+        Self::builtin(
+            "autoscaling",
+            "v2",
+            "HorizontalPodAutoscaler",
+            "horizontalpodautoscalers",
+            true,
+        )
+    }
     /// Volumes V1.
     pub fn pvcs() -> Self {
         Self::builtin(
@@ -97,21 +112,15 @@ impl ResType {
         let b = Self::builtin;
         let mut v = vec![
             b("", "v1", "Endpoints", "endpoints", true),
-            b("", "v1", "Event", "events", true),
+            Self::events(),
             b("", "v1", "LimitRange", "limitranges", true),
             b("", "v1", "Namespace", "namespaces", false),
             b("", "v1", "PersistentVolume", "persistentvolumes", false),
             b("", "v1", "ResourceQuota", "resourcequotas", true),
             b("", "v1", "ServiceAccount", "serviceaccounts", true),
             b("apps", "v1", "DaemonSet", "daemonsets", true),
-            b("apps", "v1", "ReplicaSet", "replicasets", true),
-            b(
-                "autoscaling",
-                "v2",
-                "HorizontalPodAutoscaler",
-                "horizontalpodautoscalers",
-                true,
-            ),
+            Self::replica_sets(),
+            Self::autoscalers(),
             b(
                 "discovery.k8s.io",
                 "v1",

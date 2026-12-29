@@ -2,6 +2,16 @@
 
 What changed for users in each release, newest first.
 
+## v0.9.0 (2026-12-29)
+
+### Added
+- **Helm page**, under Others: each release's status, chart, versions and values, without the `helm` command. Values are masked until you reveal them.
+- **Events** in every object's Summary: why a Pod is Pending or failing, without `kubectl describe`.
+- **History and Roll back** in a Deployment's Summary. The confirm shows the images that come back and the current ones.
+- **Indent guides** in the YAML and JSON editors: vertical lines show the nesting, with the block around the cursor highlighted.
+- **Suspend and Resume** a CronJob, from its detail header.
+- **Scale** a Deployment or StatefulSet, from its detail header. The confirm warns when an autoscaler can change the count again, or when 0 stops every pod. It's refused if the count changed in the meantime. The Summary then follows the pods live.
+
 ## v0.8.0 (2026-12-29)
 
 ### Added

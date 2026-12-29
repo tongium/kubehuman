@@ -309,6 +309,15 @@ pub enum Icon {
     Trash,
     /// Manage M13.
     Play,
+    /// Workload-actions WA1.
+    Pause,
+    Resume,
+    /// Workload-actions WA4.
+    Scale,
+    /// Diagnose DG4.
+    Undo,
+    /// Helm HE1.
+    Helm,
     /// Manage M12.
     Restart,
     /// Logs L14.
@@ -359,6 +368,11 @@ impl Icon {
             Icon::Pencil => "icons/pencil.svg",
             Icon::Trash => "icons/trash.svg",
             Icon::Play => "icons/play.svg",
+            Icon::Pause => "icons/pause.svg",
+            Icon::Resume => "icons/resume.svg",
+            Icon::Scale => "icons/scale.svg",
+            Icon::Undo => "icons/undo.svg",
+            Icon::Helm => "icons/helm.svg",
             Icon::Stop => "icons/square.svg",
             Icon::Terminal => "icons/terminal.svg",
             Icon::Minimize => "icons/minus.svg",

@@ -1,8 +1,9 @@
 //! Kubernetes client and data fetching for kubehuman. Reads with `get`/`list`, and `watch` ([`watch`]); writes only
-//! through [`manage`] and [`kubeconfig`], on an explicit user action.
+//! through [`manage`], [`diagnose`] and [`kubeconfig`], on an explicit user action.
 
 pub mod browse;
 mod convert;
+pub mod diagnose;
 mod error;
 pub mod exec;
 pub mod forward;

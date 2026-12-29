@@ -1,9 +1,11 @@
-//! Fetch and writes for [manage](../../../intent/manage/spec.md) M4–M13. Writes are called
-//! only from a Save or action the user confirmed (M1).
+//! Fetch and writes for [manage](../../../intent/manage/spec.md) M4–M13 and
+//! [workload-actions](../../../intent/workload-actions/spec.md). Writes are called only
+//! from a Save or action the user confirmed (M1).
 
 use futures::channel::oneshot;
 use std::sync::Arc;
 
+use k8s_openapi::api::autoscaling::v1::Scale;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{ConfigMap, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
@@ -71,6 +73,19 @@ pub struct ImageEdit {
     pub image: String,
     /// The image the Summary showed; the write is refused if it changed since.
     pub current: String,
+}
+
+/// Workload-actions WA7: a new replica count.
+#[derive(Debug)]
+pub struct ScaleEdit {
+    pub context: String,
+    /// A Deployment or StatefulSet.
+    pub res: ResType,
+    pub namespace: String,
+    pub name: String,
+    pub replicas: i32,
+    /// The count the dialog showed; the write is refused if it changed since.
+    pub current: i32,
 }
 
 impl Backend {
@@ -328,6 +343,67 @@ impl Backend {
         rx
     }
 
+    /// Workload-actions WA3: suspends or resumes a CronJob.
+    pub fn set_suspend(
+        &self,
+        configs: &KubeConfigs,
+        context: String,
+        namespace: String,
+        name: String,
+        suspend: bool,
+    ) -> WriteResult {
+        let (tx, rx) = oneshot::channel();
+        let kubeconfig = (*configs.config).clone();
+        let clients = self.clients.clone();
+        self.runtime.spawn(async move {
+            let res = async {
+                let client = crate::cached_client(&clients, kubeconfig, &context).await?;
+                let api: Api<CronJob> = Api::namespaced(client, &namespace);
+                let patch = serde_json::json!({ "spec": { "suspend": suspend } });
+                api.patch(&name, &PatchParams::default(), &Patch::Merge(&patch))
+                    .await
+                    .map(|_| None)
+                    .map_err(|e| write_error(&e))
+            }
+            .await;
+            let _ = tx.send(res);
+        });
+        rx
+    }
+
+    /// Workload-actions WA7: `kubectl scale --current-replicas`, through the `scale`
+    /// subresource.
+    pub fn scale(&self, configs: &KubeConfigs, edit: ScaleEdit) -> WriteResult {
+        let (tx, rx) = oneshot::channel();
+        let kubeconfig = (*configs.config).clone();
+        let clients = self.clients.clone();
+        self.runtime.spawn(async move {
+            let res = async {
+                if edit.res != ResType::deployments() && edit.res != ResType::stateful_sets() {
+                    return Err(KhError::new(
+                        ErrorKind::Other,
+                        format!("{} can't be scaled here.", edit.res.kind),
+                    ));
+                }
+                let client = crate::cached_client(&clients, kubeconfig, &edit.context).await?;
+                let ar = crate::browse::api_resource(&edit.res);
+                let api: Api<DynamicObject> = Api::namespaced_with(client, &edit.namespace, &ar);
+                let fresh = api
+                    .get_scale(&edit.name)
+                    .await
+                    .map_err(|e| error::classify(&e))?;
+                let patch = scale_patch(&fresh, &edit)?;
+                api.patch_scale(&edit.name, &PatchParams::default(), &Patch::Merge(&patch))
+                    .await
+                    .map(|_| None)
+                    .map_err(|e| write_error(&e))
+            }
+            .await;
+            let _ = tx.send(res);
+        });
+        rx
+    }
+
     /// M13: `kubectl create job --from=cronjob/<name>`. Returns the new Job's name.
     pub fn run_cron_job(
         &self,
@@ -390,6 +466,26 @@ fn restart_patch(now: &str) -> serde_json::Value {
             "kubectl.kubernetes.io/restartedAt": now
         }}}}
     })
+}
+
+/// Workload-actions WA7: the patch for a scale just read, pinned to its `resourceVersion`.
+/// Refused if its count is no longer the one shown.
+fn scale_patch(fresh: &Scale, edit: &ScaleEdit) -> Result<serde_json::Value, KhError> {
+    // The API leaves out a count of 0.
+    let now = fresh.spec.as_ref().and_then(|s| s.replicas).unwrap_or(0);
+    if now != edit.current {
+        return Err(KhError::new(
+            ErrorKind::Other,
+            format!(
+                "The replica count changed to {now} since it was shown. Cancel and look again."
+            ),
+        ));
+    }
+    let mut patch = serde_json::json!({ "spec": { "replicas": edit.replicas } });
+    if let Some(rv) = &fresh.metadata.resource_version {
+        patch["metadata"] = serde_json::json!({ "resourceVersion": rv });
+    }
+    Ok(patch)
 }
 
 /// Set-image SI5: the strategic merge patch `kubectl set image` sends (containers merge by
@@ -472,7 +568,7 @@ fn job_from_cron(cj: &CronJob) -> Option<Job> {
 }
 
 /// M6: a 409 means someone else changed the object first.
-fn write_error(e: &kube::Error) -> KhError {
+pub(crate) fn write_error(e: &kube::Error) -> KhError {
     match e {
         kube::Error::Api(s) if s.code == 409 => KhError::new(
             ErrorKind::Other,
@@ -579,6 +675,32 @@ mod tests {
         assert_eq!(container_image(&body, path, "b"), Some("b:7"));
         assert_eq!(container_image(&body, path, "c"), None);
         assert!(pod_spec_path(&ResType::pods()).is_none());
+    }
+
+    #[test]
+    fn scale_patch_is_pinned_and_checked() {
+        let scale = |spec: serde_json::Value| -> Scale {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "web", "resourceVersion": "9"}, "spec": spec
+            }))
+            .unwrap()
+        };
+        let mut e = ScaleEdit {
+            context: "c".into(),
+            res: ResType::deployments(),
+            namespace: "ns".into(),
+            name: "web".into(),
+            replicas: 5,
+            current: 2,
+        };
+        assert_eq!(
+            scale_patch(&scale(serde_json::json!({"replicas": 2})), &e).unwrap(),
+            serde_json::json!({"metadata": {"resourceVersion": "9"}, "spec": {"replicas": 5}})
+        );
+        assert!(scale_patch(&scale(serde_json::json!({"replicas": 3})), &e).is_err());
+        // The API leaves out 0.
+        e.current = 0;
+        assert!(scale_patch(&scale(serde_json::json!({})), &e).is_ok());
     }
 
     #[test]

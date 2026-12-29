@@ -5,7 +5,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 ## Requirements
 
 ### Confirm every change
-- **M1.** Save, and every action (M8b, M11, M12, M13, opening a shell [X2](../exec/spec.md), changing an image [SI4](../set-image/spec.md)), never writes directly. It opens a confirm dialog that names the context, the action, kind, namespace/name and (for a value) the key. It never shows a secret value. **Save** in the dialog sends it. **Cancel** or Esc goes back to the editor with the edit kept, or, for an action, closes the dialog.
+- **M1.** Save, and every action (M8b, M11, M12, M13, opening a shell [X2](../exec/spec.md), changing an image [SI4](../set-image/spec.md), suspending or scaling [WA](../workload-actions/spec.md), rolling back [DG4](../diagnose/spec.md)), never writes directly. It opens a confirm dialog that names the context, the action, kind, namespace/name and (for a value) the key. It never shows a secret value. **Save** in the dialog sends it. **Cancel** or Esc goes back to the editor with the edit kept, or, for an action, closes the dialog.
 - **M2.** While a save is in flight, Save and the dialog ignore further clicks. Open editors have a red border and a red Save button.
 - **M3.** An editor targets the context it was opened in. Switching context, or opening another popover, closes it without saving.
 
@@ -21,6 +21,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
   - **Long values** (over 12 lines or 500 characters) open in a full-size modal with line numbers. Its title is the object's namespace/name and the key. Like the YAML modal (M5), a click outside doesn't close it.
   - **Full size** under an inline editor (also for Add key, M8a) moves the edit to the modal, with the text kept.
   - **Syntax colours**, inline and in the modal, if the value is JSON or YAML. The key's extension decides (`.json`, `.yaml`, `.yml`); without one of those, the content does. They're only colours: Save doesn't check the syntax.
+  - **Indent guides** come with the colours, here and in the YAML modal (M4): a thin vertical line from each parent down its nested lines. The innermost one around the cursor is stronger.
 - **M8a.** **Add key**, above the keys of a ConfigMap or Secret, opens a key-name field and a value editor. Key names must match `[-._a-zA-Z0-9]+`, be at most 253 characters, and not be an existing key (text or binary).
 - **M8b.** Each key (text or binary) has a **Delete** (trash) action. After the confirm, it removes the key with a merge patch that sets it to `null` (`data`, and `binaryData` for a ConfigMap), with the loaded `resourceVersion` as in M6.
 - **M9.** After the confirm, it patches only that key (`data.<key>`, base64 for a Secret, a JSON merge patch with the loaded `resourceVersion` as in M6), then re-fetches the snapshot. Values re-mask (R6). The toast names the key only (R7).
@@ -44,6 +45,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
     - JSON by content must parse whole. YAML by content needs every top-level line to be a key, list item or comment, and at least two of them.
     - A syntax found by content stays while the text is edited, so a half-typed line doesn't drop the colours.
     - Detection makes no copy of the value, since it can be a secret.
+  - Guides come from `kh-core::syntax::indent_guides`, which follows the nesting, so any indent width works. Once per text change.
   - Lines are shaped once per text change. Line numbers sit in a gutter that stays put when the text scrolls sideways; only the rows in view are drawn.
   - The text is held in `Zeroizing<String>`, and the buffer is zeroized on drop.
 - **Validate** (`kh-core::manage`): YAML → JSON (serde-saphyr) with the M5 identity checks and the M6 version pin; key names (M8a). Unit-tested.
@@ -70,7 +72,7 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 ## Out of scope
 - Creating or deleting cluster objects, except the Job that Run now creates (M13). Renaming keys.
 - YAML editing of other kinds (M4).
-- Rollback, scale, suspend and other actions.
+- Suspend and scale: [workload-actions](../workload-actions/spec.md). Rollback: [diagnose](../diagnose/spec.md).
 - Secrets as YAML (B4): their values are edited one key at a time.
 - Changing an image from the Summary: [set-image](../set-image/spec.md).
 - Port forward: [port-forward](../port-forward/spec.md). Shell (confirmed like an action): [exec](../exec/spec.md).

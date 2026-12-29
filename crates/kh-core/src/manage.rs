@@ -5,6 +5,8 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use crate::browse::RawObject;
+
 /// M5: parses edited YAML and checks it still names the same object.
 /// `original` is the object as loaded. Returns the JSON body to send.
 pub fn parse_edit(yaml: &str, original: &Value) -> Result<Value, String> {
@@ -109,6 +111,54 @@ pub fn check_image(image: &str, current: &str) -> Result<(), String> {
         return Err("That's the current image.".into());
     }
     Ok(())
+}
+
+/// Workload-actions WA1: whether a CronJob is suspended.
+pub fn is_suspended(cron_job: &Value) -> bool {
+    cron_job.pointer("/spec/suspend").and_then(Value::as_bool) == Some(true)
+}
+
+/// Workload-actions WA4: the replicas a Deployment or StatefulSet asks for (default 1).
+pub fn replicas(workload: &Value) -> i32 {
+    workload
+        .pointer("/spec/replicas")
+        .and_then(Value::as_i64)
+        .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(1)
+}
+
+/// Workload-actions WA5: a new replica count for a workload that now has `current`.
+pub fn check_replicas(text: &str, current: i32) -> Result<i32, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Enter a number of replicas.".into());
+    }
+    let n = Some(text)
+        .filter(|t| t.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|t| t.parse::<i32>().ok())
+        .ok_or_else(|| format!("Replicas must be a whole number from 0 to {}.", i32::MAX))?;
+    if n == current {
+        return Err("That's the current count.".into());
+    }
+    Ok(n)
+}
+
+/// Workload-actions WA6: the autoscaler among `hpas` (one namespace's) that targets this
+/// `apps` workload.
+pub fn autoscaler_for<'a>(hpas: &'a [RawObject], kind: &str, name: &str) -> Option<&'a str> {
+    hpas.iter()
+        .find(|h| {
+            let at = |p: &str| {
+                h.body
+                    .pointer("/spec/scaleTargetRef")
+                    .and_then(|t| t.get(p))
+                    .and_then(Value::as_str)
+            };
+            at("kind") == Some(kind)
+                && at("name") == Some(name)
+                && at("apiVersion").is_none_or(|v| v.starts_with("apps/"))
+        })
+        .map(|h| h.name.as_str())
 }
 
 #[cfg(test)]
@@ -233,6 +283,53 @@ mod tests {
                 .unwrap_err()
                 .contains("current")
         );
+    }
+
+    #[test]
+    fn reads_suspend_and_replicas() {
+        assert!(is_suspended(&json!({"spec": {"suspend": true}})));
+        assert!(!is_suspended(&json!({"spec": {"suspend": false}})));
+        assert!(!is_suspended(&json!({"spec": {}})));
+        assert_eq!(replicas(&json!({"spec": {"replicas": 0}})), 0);
+        assert_eq!(replicas(&json!({"spec": {}})), 1);
+    }
+
+    #[test]
+    fn checks_replica_counts() {
+        assert_eq!(check_replicas(" 5 ", 2), Ok(5));
+        assert_eq!(check_replicas("0", 2), Ok(0));
+        for bad in ["", "-1", "+3", "1.5", "two", "2147483648"] {
+            assert!(check_replicas(bad, 2).is_err(), "{bad}");
+        }
+        assert!(check_replicas("2", 2).unwrap_err().contains("current"));
+    }
+
+    #[test]
+    fn finds_the_autoscaler() {
+        let hpa = |name: &str, target: Value| {
+            RawObject::from_json(
+                json!({
+                    "metadata": {"name": name, "namespace": "prod"},
+                    "spec": {"scaleTargetRef": target}
+                }),
+                "HorizontalPodAutoscaler",
+                "autoscaling/v2",
+            )
+            .unwrap()
+        };
+        let hpas = [
+            hpa(
+                "other",
+                json!({"apiVersion": "example.com/v1", "kind": "Deployment", "name": "web"}),
+            ),
+            hpa(
+                "web-hpa",
+                json!({"apiVersion": "apps/v1", "kind": "Deployment", "name": "web"}),
+            ),
+        ];
+        assert_eq!(autoscaler_for(&hpas, "Deployment", "web"), Some("web-hpa"));
+        assert_eq!(autoscaler_for(&hpas, "StatefulSet", "web"), None);
+        assert_eq!(autoscaler_for(&hpas, "Deployment", "api"), None);
     }
 
     #[test]

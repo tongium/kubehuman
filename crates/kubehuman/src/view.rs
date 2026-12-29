@@ -111,6 +111,7 @@ impl Render for KubeHuman {
             .on_action(go::<crate::keys::GoSecrets>(Page::Secrets, cx))
             .on_action(go::<crate::keys::GoServices>(Page::Services, cx))
             .on_action(go::<crate::keys::GoVolumes>(Page::Volumes, cx))
+            .on_action(go::<crate::keys::GoHelm>(Page::Helm, cx))
             .on_action(go::<crate::keys::GoCustomResources>(
                 Page::CustomResources,
                 cx,
@@ -740,6 +741,7 @@ impl KubeHuman {
                     .filter(|s| !(s.loading && s.snapshot.secrets.is_empty()))
                     .map(|s| s.snapshot.secrets.len()),
                 Page::ConfigMaps => snap.map(|s| s.config_maps.len()),
+                Page::Helm => self.helm_count(),
                 p => p
                     .primary()
                     .and_then(|r| self.list_state(&r))
@@ -787,11 +789,12 @@ impl KubeHuman {
                 .child(div().flex_1().truncate().child(label))
                 // R16: secrets wait for "Load all secrets"; a warning in place of the count.
                 .when(
-                    page == Page::Secrets && self.state().is_some_and(|s| s.secrets_skipped()),
+                    matches!(page, Page::Secrets | Page::Helm)
+                        && self.state().is_some_and(|s| s.secrets_skipped()),
                     |d| {
                         d.child(
                             div()
-                                .id("nav-secrets-skipped")
+                                .id(gpui::SharedString::from(format!("{id}-skipped")))
                                 .flex_none()
                                 .tooltip(ui::tip("Secrets not loaded for all namespaces"))
                                 .child(
@@ -1006,6 +1009,7 @@ impl KubeHuman {
                 .into_any_element(),
             Page::Search => self.render_search_page(t, cx).into_any_element(),
             Page::TopPods => self.render_top_pods(t, cx),
+            Page::Helm => self.render_helm_page(t, cx),
             _ => self.render_browse_page(t, cx),
         }
     }

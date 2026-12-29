@@ -3,7 +3,9 @@
 pub mod browse;
 pub mod commands;
 pub mod cron;
+pub mod diagnose;
 pub mod forward;
+pub mod helm;
 pub mod ips;
 pub mod live;
 pub mod logs;

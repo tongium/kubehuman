@@ -53,6 +53,48 @@ pub fn tokens(syntax: Syntax, text: &str) -> Vec<(Range<usize>, YamlToken)> {
     }
 }
 
+/// Manage M4, M8: a vertical line under a parent line's indent, down its nested lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndentGuide {
+    pub parent: usize,
+    /// The parent's indent, in bytes.
+    pub indent: usize,
+    /// The last nested line.
+    pub last: usize,
+}
+
+/// One guide for each line with more-indented lines under it, whatever the indent width.
+/// Blank lines don't break a guide.
+pub fn indent_guides(text: &str) -> Vec<IndentGuide> {
+    let mut out = Vec::new();
+    // Open parents, outermost first: (line, indent).
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut last = 0;
+    let mut close = |open: &mut Vec<(usize, usize)>, down_to: usize, last: usize| {
+        while let Some((parent, indent)) = open.pop_if(|(_, i)| *i >= down_to) {
+            if last > parent {
+                out.push(IndentGuide {
+                    parent,
+                    indent,
+                    last,
+                });
+            }
+        }
+    };
+    for (n, line) in text.split('\n').enumerate() {
+        let body = line.trim_start_matches([' ', '\t']);
+        if body.trim_end().is_empty() {
+            continue;
+        }
+        let indent = line.len() - body.len();
+        close(&mut open, indent, last);
+        open.push((n, indent));
+        last = n;
+    }
+    close(&mut open, 0, last);
+    out
+}
+
 /// Every top-level line is a key, a list item or a comment, and there are at least two
 /// keys or items in all, so prose, `.properties`, INI and scripts don't count.
 fn looks_like_yaml(text: &str) -> bool {
@@ -178,6 +220,33 @@ mod tests {
         ] {
             assert_eq!(Syntax::from_content(t), None, "{t}");
         }
+    }
+
+    fn guides(text: &str) -> Vec<(usize, usize, usize)> {
+        let mut g: Vec<_> = indent_guides(text)
+            .iter()
+            .map(|g| (g.parent, g.indent, g.last))
+            .collect();
+        g.sort();
+        g
+    }
+
+    #[test]
+    fn guides_follow_nesting() {
+        // The blank line 3 stays inside; the one before `e` ends nothing early.
+        let yaml = "a:\n  b:\n    c: 1\n\n    d: 2\n\ne: 3\n";
+        assert_eq!(guides(yaml), [(0, 0, 4), (1, 2, 4)]);
+        let list = "- a: 1\n  b: 2\n- c: 3\n";
+        assert_eq!(guides(list), [(0, 0, 1)]);
+    }
+
+    #[test]
+    fn guides_take_any_indent() {
+        let json = "{\n    \"a\": {\n        \"b\": 1\n    }\n}";
+        assert_eq!(guides(json), [(0, 0, 3), (1, 4, 2)]);
+        assert_eq!(guides("{\n\t\"a\": 1\n}"), [(0, 0, 1)]);
+        assert!(guides("").is_empty());
+        assert!(guides("a: 1\nb: 2").is_empty());
     }
 
     #[test]

@@ -14,7 +14,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   | Config | ConfigMaps, Secrets |
   | Network | Services |
 | Storage | Volumes ([volumes V1](../volumes/spec.md)) |
-  | Others | Built-in (B14), Custom resources |
+  | Others | Built-in (B14), Custom resources, Helm ([HE1](../helm/spec.md)) |
 
 ### Lists
 - **B2.** Each page lists its kind in the active namespace scope (R13), filterable by name. Rows show name, namespace (when more than one), a status and age.
@@ -48,7 +48,7 @@ From: [intent.md](./intent.md). Status: ready for product owner review. Extends 
   | Service | type, cluster IP, external address, ports, selector |
   | Custom | API version, conditions if any |
 
-  All kinds also show namespace, age, owner and labels.
+  All kinds also show namespace, age, owner, labels and events ([DG1](../diagnose/spec.md)). Deployments add their history ([DG3](../diagnose/spec.md)).
 - **B6b.** **Commands** lists kubectl commands to run in a terminal, each selectable with a copy button and shell-coloured (command, flags, values, ports). The app never runs them, except that a port-forward row can be started ([P1](../port-forward/spec.md)) and an exec row opens a shell after a confirm ([X1](../exec/spec.md)). Each has `-n <ns>`, shell-quoted when needed. `--context <ctx>` is left out, since picking a context also switches kubectl ([M10](../manage/spec.md)); it's added only while kubectl's current context differs from the app's ([kubectl-context](../kubectl-context/spec.md)).
 
   | Section | Shown for | One per | Command |

@@ -119,6 +119,20 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/trash.svg"),
     ),
     ("icons/play.svg", include_bytes!("../assets/icons/play.svg")),
+    ("icons/helm.svg", include_bytes!("../assets/icons/helm.svg")),
+    ("icons/undo.svg", include_bytes!("../assets/icons/undo.svg")),
+    (
+        "icons/scale.svg",
+        include_bytes!("../assets/icons/scale.svg"),
+    ),
+    (
+        "icons/resume.svg",
+        include_bytes!("../assets/icons/resume.svg"),
+    ),
+    (
+        "icons/pause.svg",
+        include_bytes!("../assets/icons/pause.svg"),
+    ),
     ("icons/logs.svg", include_bytes!("../assets/icons/logs.svg")),
     (
         "icons/rotate-ccw.svg",

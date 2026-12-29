@@ -17,8 +17,9 @@
 ## Features
 - **Fast.** Native Rust and [GPUI](https://gpui.rs). No Electron, no browser.
 - **Find anything.** Search names, config values and IPs across your cluster.
-- **Careful edits.** Edit YAML, ConfigMap and Secret keys, or a container image, then watch the rollout live. Every change confirms its context and target first.
+- **Careful edits.** Edit YAML, ConfigMap and Secret keys, or a container image. Scale, restart or roll back a Deployment, or suspend a CronJob. Watch the rollout live. Every change confirms its context and target first.
 - **Shell and port forward.** Open a shell in a container, or forward a port on `127.0.0.1`. Both are listed in the Sessions panel.
+- **Helm releases.** See each one's chart, version and values, masked like Secrets.
 - **Secrets stay safe.** Masked by default, kept in memory, never written to disk or logs.
 - **Nothing to install in the cluster.** Uses your kubeconfig and its permissions. Picking a context also switches `kubectl`.
 

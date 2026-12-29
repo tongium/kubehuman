@@ -74,6 +74,11 @@ impl SecretValue {
             .unwrap_or(false)
     }
 
+    /// For decoding inside this crate (helm). Never log or print it.
+    pub(crate) fn expose(&self) -> &[u8] {
+        self.bytes.expose_secret()
+    }
+
     fn as_text(&self) -> Zeroizing<String> {
         Zeroizing::new(String::from_utf8_lossy(self.bytes.expose_secret()).into_owned())
     }

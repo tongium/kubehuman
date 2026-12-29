@@ -12,7 +12,7 @@ use gpui::{
     ScrollHandle, ShapedLine, SharedString, Style, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
-use kh_core::syntax::{self, Syntax};
+use kh_core::syntax::{self, IndentGuide, Syntax};
 use unicode_segmentation::UnicodeSegmentation;
 use zeroize::Zeroizing;
 
@@ -118,6 +118,8 @@ pub struct Editor {
     /// Bumped on every text change; shaping is cached per revision.
     revision: u64,
     shaped: Option<(ShapeKey, Lines, Pixels)>,
+    /// Manage M4, M8: indent guides, and the revision they're for.
+    guides: (u64, Vec<IndentGuide>),
 }
 
 /// Start offset and shape of each line.
@@ -160,6 +162,7 @@ impl Editor {
             gutter: px(0.),
             revision: 0,
             shaped: None,
+            guides: (0, Vec::new()),
         };
         this.splice(0..0, &text);
         this
@@ -219,6 +222,13 @@ impl Editor {
         self.revision += 1;
         if self.detect && self.syntax.is_none() {
             self.syntax = Syntax::from_content(&self.content);
+        }
+    }
+
+    /// Only text with a syntax has indent guides.
+    fn update_guides(&mut self) {
+        if self.syntax.is_some() && self.guides.0 != self.revision {
+            self.guides = (self.revision, syntax::indent_guides(&self.content));
         }
     }
 
@@ -957,10 +967,41 @@ impl Element for EditorElement {
             e.lines = lines.clone();
             e.line_height = lh;
             e.last_bounds = Some(bounds);
+            e.update_guides();
         });
         let e = self.editor.read(cx);
         let sel = e.selected_range.clone();
         let mut quads = Vec::new();
+        if e.syntax.is_some() {
+            let theme = crate::theme::Theme::for_appearance(window.appearance());
+            let (at, _) = e.line_of(e.cursor());
+            // The innermost one around the cursor stands out.
+            let around = e
+                .guides
+                .1
+                .iter()
+                .filter(|g| g.parent < at && at <= g.last)
+                .max_by_key(|g| g.parent);
+            for g in &e.guides.1 {
+                let Some((_, line)) = lines.get(g.parent) else {
+                    continue;
+                };
+                quads.push(fill(
+                    Bounds::new(
+                        point(
+                            bounds.left() + e.text_x() + line.x_for_index(g.indent),
+                            bounds.top() + lh * (g.parent + 1) as f32,
+                        ),
+                        size(px(1.), lh * (g.last - g.parent) as f32),
+                    ),
+                    if Some(g) == around {
+                        theme.faint
+                    } else {
+                        theme.border_strong
+                    },
+                ));
+            }
+        }
         if !sel.is_empty() {
             for (i, (start, line)) in lines.iter().enumerate() {
                 let end = start + line.len();

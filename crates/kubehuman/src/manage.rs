@@ -1,15 +1,20 @@
-//! Edits and kubeconfig changes ([manage spec](../../../intent/manage/spec.md)).
+//! Edits and kubeconfig changes ([manage spec](../../../intent/manage/spec.md)), and
+//! suspend and scale ([workload-actions spec](../../../intent/workload-actions/spec.md)).
 
 use std::sync::Arc;
 
+use futures::StreamExt;
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, MouseButton, Subscription,
     Task, Window, div, prelude::*, px,
 };
 use kh_core::browse::{RawObject, ResType};
-use kh_core::{ConfigValue, Kind, ResourceRef};
+use kh_core::diagnose::Revision;
+use kh_core::{ConfigValue, Kind, NamespaceScope, ResourceRef};
 use kh_kube::KhError;
-use kh_kube::manage::{ImageEdit, KeyDelete, KeyEdit};
+use kh_kube::browse::{ListEvent, ListRequest};
+use kh_kube::diagnose::RollBack;
+use kh_kube::manage::{ImageEdit, KeyDelete, KeyEdit, ScaleEdit};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -40,6 +45,16 @@ pub enum EditTarget {
         /// The image the Summary showed.
         current: String,
     },
+    /// Workload-actions WA4: a Deployment's or StatefulSet's replicas, typed in the confirm.
+    Scale {
+        res: ResType,
+        namespace: String,
+        name: String,
+        /// The count shown when the dialog opened.
+        current: i32,
+        /// WA8: whether a rollout watch can follow it.
+        watch: bool,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -58,6 +73,20 @@ pub enum Action {
     },
     /// M13: a CronJob.
     RunNow { namespace: String, name: String },
+    /// Workload-actions WA1: suspends a CronJob, or resumes it.
+    Suspend {
+        namespace: String,
+        name: String,
+        suspend: bool,
+    },
+    /// Diagnose DG4: a Deployment, to an earlier revision.
+    RollBack {
+        namespace: String,
+        name: String,
+        to: Revision,
+        /// The current one.
+        from: Revision,
+    },
     /// M11: a kubeconfig context (not a cluster write).
     DeleteContext { name: String },
     /// Exec X2: a shell in a container.
@@ -92,6 +121,20 @@ impl Action {
                 format!("Restart {} (rolls out new pods)", res.kind),
                 format!("{namespace}/{name}"),
             ),
+            Action::RollBack {
+                namespace,
+                name,
+                to,
+                ..
+            } => (
+                "Roll back this Deployment?",
+                "Roll back",
+                format!(
+                    "Roll back to revision {} (ConfigMaps and Secrets don't go back)",
+                    to.number
+                ),
+                format!("{namespace}/{name}"),
+            ),
             Action::DeleteContext { name } => (
                 "Delete this context?",
                 "Delete",
@@ -104,6 +147,26 @@ impl Action {
                 "Create a Job from CronJob".into(),
                 format!("{namespace}/{name}"),
             ),
+            Action::Suspend {
+                namespace,
+                name,
+                suspend,
+            } => {
+                let (title, button, action) = if *suspend {
+                    (
+                        "Suspend this CronJob?",
+                        "Suspend",
+                        "Suspend CronJob (no new runs start; running Jobs continue)",
+                    )
+                } else {
+                    (
+                        "Resume this CronJob?",
+                        "Resume",
+                        "Resume CronJob (a run missed while suspended can start right away)",
+                    )
+                };
+                (title, button, action.into(), format!("{namespace}/{name}"))
+            }
             Action::OpenShell {
                 namespace,
                 pod,
@@ -128,6 +191,8 @@ enum Pending {
     Action,
     /// Set-image SI4.
     Image(String),
+    /// Workload-actions WA4: the count is read from the field when it's sent.
+    Scale,
 }
 
 /// The one open editor.
@@ -149,6 +214,8 @@ pub struct EditSession {
     pub error: Option<String>,
     /// M4, M8: shown in the full-size modal, not inline.
     full: bool,
+    /// Workload-actions WA6: the autoscaler that targets the object being scaled.
+    autoscaler: Option<String>,
     _task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -286,6 +353,7 @@ impl KubeHuman {
             saving: false,
             error: None,
             full: true,
+            autoscaler: None,
             _task: Some(task),
             _subs: Vec::new(),
         });
@@ -420,6 +488,7 @@ impl KubeHuman {
             saving: false,
             error: None,
             full,
+            autoscaler: None,
             _task: None,
             _subs: subs,
         });
@@ -476,6 +545,7 @@ impl KubeHuman {
             saving: false,
             error: None,
             full: false,
+            autoscaler: None,
             _task: None,
             _subs: vec![sub],
         });
@@ -512,8 +582,105 @@ impl KubeHuman {
             saving: false,
             error: None,
             full: false,
+            autoscaler: None,
             _task: None,
             _subs: Vec::new(),
+        });
+        cx.notify();
+    }
+
+    /// Workload-actions WA4: opens the Scale dialog, and looks for an autoscaler (WA6).
+    fn start_scale(&mut self, target: EditTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(ctx), Some(configs)) = (self.context.clone(), self.configs.clone()) else {
+            return;
+        };
+        if self.edit.as_ref().is_some_and(|e| e.saving) {
+            return;
+        }
+        let EditTarget::Scale {
+            res,
+            namespace,
+            name,
+            current,
+            ..
+        } = &target
+        else {
+            return;
+        };
+        self.selection = None;
+        let input = cx.new(|cx| {
+            let mut i = TextInput::new("Replicas", cx);
+            let text = current.to_string();
+            let len = text.len();
+            i.set_text(text, cx);
+            i.select(0..len, cx);
+            i
+        });
+        let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, w, cx| {
+            let step = match ev {
+                InputEvent::Confirm => return this.confirm_save(w, cx),
+                InputEvent::Cancel => return this.cancel_edit(w, cx),
+                InputEvent::Changed => {
+                    if let Some(e) = this.edit.as_mut() {
+                        e.error = None;
+                    }
+                    return cx.notify();
+                }
+                InputEvent::Up => 1,
+                InputEvent::Down => -1,
+            };
+            input.update(cx, |i, cx| {
+                if let Ok(n) = i.text().trim().parse::<i32>() {
+                    i.set_text(n.saturating_add(step).max(0).to_string(), cx);
+                }
+            });
+        });
+        let mut rx = self.backend.list(
+            &configs,
+            ListRequest {
+                context: ctx.clone(),
+                scope: NamespaceScope::for_context(Some(namespace)),
+                res: ResType::autoscalers(),
+                fallback: Vec::new(),
+                field_selector: None,
+            },
+        );
+        let (t, kind, name) = (target.clone(), res.kind.clone(), name.clone());
+        let task = cx.spawn(async move |this, cx| {
+            // A failed read only means no warning.
+            while let Some(ev) = rx.next().await {
+                let ListEvent::Items(hpas) = ev else {
+                    continue;
+                };
+                let Some(hpa) = kh_core::manage::autoscaler_for(&hpas, &kind, &name) else {
+                    continue;
+                };
+                let hpa = hpa.to_string();
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(e) = this.edit.as_mut().filter(|e| e.target == t) {
+                        e.autoscaler = Some(hpa);
+                        cx.notify();
+                    }
+                });
+                break;
+            }
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.edit = Some(EditSession {
+            target,
+            context: ctx,
+            editor: None,
+            key_input: Some(input),
+            load_error: None,
+            original: None,
+            resource_version: None,
+            pending: Some(Pending::Scale),
+            saving: false,
+            error: None,
+            full: false,
+            autoscaler: None,
+            _task: Some(task),
+            _subs: vec![sub],
         });
         cx.notify();
     }
@@ -577,7 +744,7 @@ impl KubeHuman {
             return;
         };
         let pending = match &edit.target {
-            EditTarget::Action(_) | EditTarget::Image { .. } => return,
+            EditTarget::Action(_) | EditTarget::Image { .. } | EditTarget::Scale { .. } => return,
             EditTarget::Yaml { .. } => {
                 let Some(original) = edit.original.clone() else {
                     return;
@@ -630,7 +797,10 @@ impl KubeHuman {
             return;
         };
         // An action has no editor to go back to.
-        if matches!(edit.target, EditTarget::Action(_)) {
+        if matches!(
+            edit.target,
+            EditTarget::Action(_) | EditTarget::Scale { .. }
+        ) {
             self.cancel_edit(window, cx);
             return;
         }
@@ -676,6 +846,23 @@ impl KubeHuman {
             self.open_shell(ctx, ns, pod, c, window, cx);
             return;
         }
+        // Workload-actions WA5: a bad count keeps the dialog open.
+        let mut replicas = 0;
+        if let EditTarget::Scale { current, .. } = &edit.target {
+            let text = edit
+                .key_input
+                .as_ref()
+                .map(|i| i.read(cx).text().to_string())
+                .unwrap_or_default();
+            match kh_core::manage::check_replicas(&text, *current) {
+                Ok(n) => replicas = n,
+                Err(e) => {
+                    edit.error = Some(e);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         let Some(pending) = edit.pending.take() else {
             return;
         };
@@ -718,6 +905,26 @@ impl KubeHuman {
                     current: current.clone(),
                 },
             ),
+            (
+                EditTarget::Scale {
+                    res,
+                    namespace,
+                    name,
+                    current,
+                    ..
+                },
+                Pending::Scale,
+            ) => self.backend.scale(
+                &configs,
+                ScaleEdit {
+                    context: ctx,
+                    res: res.clone(),
+                    namespace: namespace.clone(),
+                    name: name.clone(),
+                    replicas,
+                    current: *current,
+                },
+            ),
             (EditTarget::Action(action), Pending::Action) => match action {
                 Action::DeleteKey { r, key, binary } => self.backend.delete_key(
                     &configs,
@@ -746,6 +953,32 @@ impl KubeHuman {
                     self.backend
                         .run_cron_job(&configs, ctx, namespace.clone(), name.clone())
                 }
+                Action::Suspend {
+                    namespace,
+                    name,
+                    suspend,
+                } => self.backend.set_suspend(
+                    &configs,
+                    ctx,
+                    namespace.clone(),
+                    name.clone(),
+                    *suspend,
+                ),
+                Action::RollBack {
+                    namespace,
+                    name,
+                    to,
+                    from,
+                } => self.backend.roll_back(
+                    &configs,
+                    RollBack {
+                        context: ctx,
+                        namespace: namespace.clone(),
+                        name: name.clone(),
+                        replica_set: to.replica_set.clone(),
+                        shown: from.number,
+                    },
+                ),
                 Action::DeleteContext { .. } | Action::OpenShell { .. } => return,
             },
             _ => return,
@@ -759,7 +992,7 @@ impl KubeHuman {
                     "The request stopped.",
                 ))
             });
-            let _ = this.update(cx, |this, cx| this.edit_saved(target, res, cx));
+            let _ = this.update(cx, |this, cx| this.edit_saved(target, replicas, res, cx));
         }));
         cx.notify();
     }
@@ -767,6 +1000,7 @@ impl KubeHuman {
     fn edit_saved(
         &mut self,
         target: EditTarget,
+        replicas: i32,
         res: Result<Option<String>, KhError>,
         cx: &mut Context<Self>,
     ) {
@@ -779,8 +1013,10 @@ impl KubeHuman {
                 edit.saving = false;
                 edit.error = Some(e.to_string());
                 // An action's error shows in its confirm, which stays open to retry.
-                if matches!(edit.target, EditTarget::Action(_)) {
-                    edit.pending = Some(Pending::Action);
+                match edit.target {
+                    EditTarget::Action(_) => edit.pending = Some(Pending::Action),
+                    EditTarget::Scale { .. } => edit.pending = Some(Pending::Scale),
+                    _ => {}
                 }
                 cx.notify();
                 return;
@@ -836,6 +1072,44 @@ impl KubeHuman {
                     self.load_list(res.clone(), cx);
                     // Rollout-watch RW1.
                     self.start_rollout(edit_context, res, namespace, name, cx);
+                }
+            }
+            // Workload-actions WA8.
+            EditTarget::Scale {
+                res,
+                namespace,
+                name,
+                watch,
+                ..
+            } => {
+                self.show_toast(format!("Scaled {name} to {replicas}"), cx);
+                if same_context {
+                    self.load_list(res.clone(), cx);
+                    if watch {
+                        self.start_rollout(edit_context, res, namespace, name, cx);
+                    }
+                }
+            }
+            // Diagnose DG6.
+            EditTarget::Action(Action::RollBack {
+                namespace,
+                name,
+                to,
+                ..
+            }) => {
+                self.show_toast(format!("Rolling {name} back to revision {}", to.number), cx);
+                if same_context {
+                    let res = ResType::deployments();
+                    self.load_list(res.clone(), cx);
+                    self.start_rollout(edit_context, res, namespace, name, cx);
+                }
+            }
+            // Workload-actions WA3.
+            EditTarget::Action(Action::Suspend { name, suspend, .. }) => {
+                let done = if suspend { "Suspended" } else { "Resumed" };
+                self.show_toast(format!("{done} {name}"), cx);
+                if same_context {
+                    self.load_list(ResType::cron_jobs(), cx);
                 }
             }
             EditTarget::Action(Action::DeleteContext { .. } | Action::OpenShell { .. }) => {}
@@ -943,19 +1217,43 @@ impl KubeHuman {
     // ---------- rendering ----------
 
     /// M4, M12, M13: Edit YAML (when `yaml`), Restart and Run now, right-aligned in a
-    /// detail header. `None` when the kind has none.
+    /// detail header. With the object's state (`obj`), also Scale and Suspend or Resume
+    /// (workload-actions WA1, WA4). `None` when the kind has none.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn header_actions(
         &self,
         t: &Theme,
         res: &ResType,
         namespace: Option<String>,
         name: String,
+        obj: Option<&RawObject>,
         yaml: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let mut buttons: Vec<AnyElement> = Vec::new();
         let ns = namespace.clone().unwrap_or_default();
         if *res == ResType::deployments() || *res == ResType::stateful_sets() {
+            if let Some(obj) = obj {
+                let on_delete = obj
+                    .body
+                    .pointer("/spec/updateStrategy/type")
+                    .and_then(Value::as_str)
+                    == Some("OnDelete");
+                let target = EditTarget::Scale {
+                    res: res.clone(),
+                    namespace: ns.clone(),
+                    name: name.clone(),
+                    current: kh_core::manage::replicas(&obj.body),
+                    watch: !on_delete,
+                };
+                buttons.push(
+                    ui::icon_label_button(t, "scale", ui::Icon::Scale, "Scale")
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.start_scale(target.clone(), w, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
             let action = Action::Restart {
                 res: res.clone(),
                 namespace: ns.clone(),
@@ -970,6 +1268,26 @@ impl KubeHuman {
             );
         }
         if *res == ResType::cron_jobs() {
+            if let Some(obj) = obj {
+                let suspended = kh_core::manage::is_suspended(&obj.body);
+                let action = Action::Suspend {
+                    namespace: ns.clone(),
+                    name: name.clone(),
+                    suspend: !suspended,
+                };
+                let (icon, label) = if suspended {
+                    (ui::Icon::Resume, "Resume")
+                } else {
+                    (ui::Icon::Pause, "Suspend")
+                };
+                buttons.push(
+                    ui::icon_label_button(t, "suspend", icon, label)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.start_action(action.clone(), w, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
             let action = Action::RunNow {
                 namespace: ns,
                 name: name.clone(),
@@ -1234,6 +1552,25 @@ impl KubeHuman {
                     format!("{namespace}/{name}"),
                 )
             }
+            (
+                EditTarget::Scale {
+                    res,
+                    namespace,
+                    name,
+                    ..
+                },
+                _,
+            ) => {
+                (title, button) = if res.kind == "StatefulSet" {
+                    ("Scale this StatefulSet?", "Scale")
+                } else {
+                    ("Scale this Deployment?", "Scale")
+                };
+                (
+                    format!("Change the replicas of {}", res.kind),
+                    format!("{namespace}/{name}"),
+                )
+            }
             (EditTarget::Key(r, existing), Some(Pending::Key { key, .. })) => (
                 if existing.is_some() {
                     format!("Change key {key} in {}", r.kind.label())
@@ -1296,6 +1633,53 @@ impl KubeHuman {
                         (EditTarget::Image { current, .. }, Some(Pending::Image(image))) => d
                             .child(row("New", image.clone()))
                             .child(row("Current", current.clone())),
+                        // Diagnose DG4.
+                        (EditTarget::Action(Action::RollBack { to, from, .. }), _) => d
+                            .child(row("New", to.images.clone()))
+                            .child(row("Current", from.images.clone())),
+                        _ => d,
+                    })
+                    // Workload-actions WA4, WA6.
+                    .map(|d| match (&session.target, &session.key_input) {
+                        (EditTarget::Scale { res, current, .. }, Some(input)) => {
+                            let zero = input.read(cx).text().trim().parse() == Ok(0);
+                            d.child(row("Current", current.to_string()))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(12.))
+                                        .child(
+                                            div()
+                                                .w(px(70.))
+                                                .text_color(t.muted)
+                                                .child("Replicas"),
+                                        )
+                                        .child(input_frame(t, input.clone()).w(px(110.)))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(t.faint)
+                                                .child("↑↓ change · ↩ scale · Esc cancel"),
+                                        ),
+                                )
+                                .when(zero, |d| {
+                                    d.child(ui::warn_line(
+                                        t,
+                                        12.,
+                                        format!("0 stops every pod of this {}.", res.kind),
+                                    ))
+                                })
+                                .children(session.autoscaler.as_ref().map(|hpa| {
+                                    ui::warn_line(
+                                        t,
+                                        12.,
+                                        format!(
+                                            "HorizontalPodAutoscaler {hpa} also sets the replicas and can change them again."
+                                        ),
+                                    )
+                                }))
+                        }
                         _ => d,
                     })
                     .children(

@@ -18,4 +18,4 @@ From: [intent.md](./intent.md). Status: draft for product owner review. Extends 
 
 ## Out of scope
 - Init containers, DaemonSets, Jobs and Pods. Several containers at once.
-- Rollback and rollout history.
+- Rollback and history: [diagnose](../diagnose/spec.md).

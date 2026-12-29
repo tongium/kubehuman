@@ -201,6 +201,7 @@ impl KubeHuman {
     /// B7: load the visible page's kinds unless they're cached.
     pub(crate) fn ensure_visible(&mut self, cx: &mut Context<Self>) {
         self.sync_live(cx);
+        self.sync_helm(cx);
         if self.page.is_picker() && self.custom_type.is_none() {
             if self.page == Page::CustomResources
                 && self
@@ -229,6 +230,7 @@ impl KubeHuman {
         visible.extend(self.usage_types());
         // Usage U2: the open Node's pods reload too.
         self.reload_node_pods(cx);
+        self.refresh_extras(cx);
         // B14: the Built-in type list is fixed, so only Custom resources reloads its types.
         let picking = self.page == Page::CustomResources && self.custom_type.is_none();
         if let Some(st) = self.state_mut() {
@@ -315,7 +317,7 @@ impl KubeHuman {
         let busy = |r: &ResType| self.list_state(r).is_some_and(|l| l.loading);
         match page {
             Page::ConfigMaps => st.loading,
-            Page::Secrets => st.loading && !st.secrets_skipped(),
+            Page::Secrets | Page::Helm => st.loading && !st.secrets_skipped(),
             Page::TopPods => busy(&ResType::pods()) || busy(&ResType::pod_metrics()),
             Page::CustomResources => {
                 matches!(st.custom_types, CustomTypes::Loading { .. })
@@ -739,6 +741,7 @@ impl KubeHuman {
         }
         self.sync_node_pods(cx);
         self.sync_logs(cx);
+        self.sync_extras(cx);
         // Manage: an editor closes once its object or tab is gone.
         self.drop_stale_edit();
     }
@@ -1626,7 +1629,7 @@ impl KubeHuman {
                     )
                     // Logs L14.
                     .children(self.job_logs_button(t, obj, cx))
-                    // Manage M12, M13 (Edit YAML is in the YAML tab).
+                    // Manage M12, M13 (Edit YAML is in the YAML tab); workload-actions WA1, WA4.
                     .children(
                         self.browse_open
                             .as_ref()
@@ -1637,6 +1640,7 @@ impl KubeHuman {
                                     &o.res,
                                     obj.namespace.clone(),
                                     obj.name.clone(),
+                                    Some(obj),
                                     false,
                                     cx,
                                 )
@@ -1955,6 +1959,9 @@ impl KubeHuman {
         if obj.kind == "Service" {
             blocks.insert(1, self.selects_section(t, obj, cx));
         }
+        // Diagnose DG1, DG3.
+        blocks.extend(self.history_section(t, obj, now, &mut row, cx));
+        blocks.extend(self.events_section(t, obj, now, &mut row, cx));
         // Rollout-watch RW3: first, while a watch is on.
         if let Some(r) = self.rollout_section(t, obj, cx) {
             blocks.insert(0, r);
@@ -2168,7 +2175,7 @@ pub(crate) fn health_color(t: &Theme, h: Health) -> gpui::Rgba {
     }
 }
 
-fn status_chip(t: &Theme, s: &Status) -> Div {
+pub(crate) fn status_chip(t: &Theme, s: &Status) -> Div {
     div()
         .flex()
         .flex_none()

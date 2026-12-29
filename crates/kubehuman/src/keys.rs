@@ -22,6 +22,7 @@ actions!(
         GoSecrets,
         GoServices,
         GoVolumes,
+        GoHelm,
         GoBuiltIn,
         GoCustomResources,
         ShowShortcuts,
@@ -51,7 +52,7 @@ pub struct PageEntry {
     action: fn() -> Box<dyn Action>,
 }
 
-pub const PAGES: [PageEntry; 12] = [
+pub const PAGES: [PageEntry; 13] = [
     page(
         Page::Nodes,
         "nav-nodes",
@@ -159,6 +160,15 @@ pub const PAGES: [PageEntry; 12] = [
         OTHERS,
         "cmd-0",
         || Box::new(GoCustomResources),
+    ),
+    page(
+        Page::Helm,
+        "nav-helm",
+        Icon::Helm,
+        "Helm",
+        OTHERS,
+        "cmd-shift-h",
+        || Box::new(GoHelm),
     ),
 ];
 
